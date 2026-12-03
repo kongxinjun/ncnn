@@ -56,6 +56,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     static bool binfmt = getenv("HUNT_FUZZ_FORMAT") && strcmp(getenv("HUNT_FUZZ_FORMAT"), "bin") == 0;
 
     CappedAllocator blob_alloc(cap), ws_alloc(cap);
+    // holds the model bin; weights may reference it, so it outlives the net
+    std::vector<unsigned int> aligned;
 
     ncnn::Net net;
     net.opt.use_vulkan_compute = false;
@@ -84,7 +86,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     }
 
     {
-        const unsigned char* p = model_ptr;
+        // a model bin is loaded from 4-byte aligned memory in real use (weights are referenced
+        // in place); copy it so the fuzz input layout does not produce misaligned loads
+        aligned.resize((model_size + 3) / 4 + 1);
+        if (model_size) memcpy(&aligned[0], model_ptr, model_size);
+        const unsigned char* p = (const unsigned char*)&aligned[0];
         ncnn::DataReaderFromMemory dr(p, model_size);
         if (net.load_model(dr) != 0) return 0;
     }

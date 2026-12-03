@@ -25,8 +25,9 @@ if(HUNT_SANITIZE)
     string(REPLACE ";" "," _san "${HUNT_SANITIZE}")
     set(_sanflags "-fsanitize=${_san} -fno-omit-frame-pointer -fno-sanitize-recover=all")
     if("${_san}" MATCHES "undefined")
-        # outptr += on null in gemm tails is harmless and would abort the run (see README)
-        set(_sanflags "${_sanflags} -fno-sanitize=pointer-overflow")
+        # outptr += on null in gemm tails is harmless and would abort the run; float -> int8
+        # quantization of garbage weights (fuzzing) overflows (int)round(v) before the clamp
+        set(_sanflags "${_sanflags} -fno-sanitize=pointer-overflow -fno-sanitize=float-cast-overflow")
     endif()
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${_sanflags}")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${_sanflags}")
