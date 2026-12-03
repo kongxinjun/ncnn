@@ -1,3 +1,11 @@
 # Known upstream issues; failures matching a regex here are reported as "known" in tools/report.py.
 # format: regex <TAB> note.  The regex sees "<build label>\t<config>\t<case id>".
 c16sa[^\t]*\tconv2d[^\t]*:k=3,s=1,d=1	arm fp16sa winograd F(6,3) error, Tencent/ncnn#7096 (B1)
+c16sa[^\t]*\tconv2d-act:	arm fp16sa winograd F(6,3) error, Tencent/ncnn#7096 (B1)
+\tc[^\t]*\tconvdw2d:g=1,[^\t]*k=3,s=1,d=1	arm fp16sa winograd F(6,3) through a group=1 ConvolutionDepthWise, Tencent/ncnn#7096 (B1)
+\tc16s[a]?[^\t]*\tinstancenorm:	arm fp16 InstanceNorm coefficients in fp16, owner PR Tencent/ncnn#7244
+\tg[^\t]*\tgelu:fast=0	vulkan GELU ignores fast_gelu=0, Tencent/ncnn#7156 / #7253
+\tg16sa[^\t]*\tunaryop:op=23,	vulkan asinh cancellation for negative inputs (round 2 A, unreported)
+\tg16s[a]?[^\t]*\tgroupnorm:	vulkan GroupNorm coefficients stored as fp16 (round 5 E, unreported)
+\tcbf16[^\t]*\tconvdw2d:g=(1|2|3|4|8|16),	x86 grouped ConvolutionDepthWise with bf16 storage, owner PR Tencent/ncnn#7327
+\tc[^\t]*\tpooling2d:[^\t]*k=2,s=3	SAME / full padding with stride > kernel gives negative pads (round 5 G, unreported)
