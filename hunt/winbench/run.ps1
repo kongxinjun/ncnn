@@ -1,0 +1,161 @@
+# hunt on Windows: MSVC + Vulkan build of ncnn with the hunt probes, then layer sweeps per x86 ISA
+# profile and on the NVIDIA GPU, the modelwriter round trip, optionally under the Vulkan
+# validation layer. Called by win-bench suites/ncnn/hunt.ps1 (WB_SRC, WB_OUT, WB_JOBS, WB_CACHE,
+# WB_ARG_*), or by hand from a VS developer prompt with those variables set.
+#
+# args (WB_ARG_<NAME>):
+#   mode=sweep|mwround|all        default sweep
+#   specs=llm,conv,misc,dispatch  spec files in hunt/specs (default all four)
+#   only=<substr>[;<substr>]      only cases whose id contains one of them
+#   isa=full,avx2,sse2            x86 profiles (NCNN_CPU_MASK, see hunt/patches/cpu_mask.patch);
+#                                 full,avx512,avx2vnni,avx2,avx,sse2 are known
+#   cpu=<configs>                 layersweep --cpu (default below), none to skip
+#   gpu=<configs>                 layersweep --gpu, run once (with the first isa), none to skip
+#   validation=0|core|sync|gpuav  run the gpu sweep under VK_LAYER_KHRONOS_validation
+#   dump=<cfgs>                   write output signatures of these configs for tools/xdiff.py
+#   seed=N  timeout=<s per probe process>  patch64=<base64 git diff applied to the source first>
+$ErrorActionPreference = 'Stop'
+function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { Write-Host "$($args[0]) failed ($LASTEXITCODE)"; exit $LASTEXITCODE } }
+function Arg($name, $default) { $v = [Environment]::GetEnvironmentVariable("WB_ARG_$name"); if ($v) { $v } else { $default } }
+
+$src = $env:WB_SRC
+$out = $env:WB_OUT
+$hunt = Join-Path $src 'hunt'
+$build = Join-Path $src 'build-wb/hunt-msvc'
+$raw = Join-Path $out 'raw'
+New-Item -ItemType Directory -Force $raw | Out-Null
+
+$mode = Arg 'MODE' 'sweep'
+$specs = @((Arg 'SPECS' 'llm,conv,misc,dispatch') -split ',' | Where-Object { $_ } | ForEach-Object { Join-Path $hunt "specs/$_.spec" })
+$isa = @((Arg 'ISA' 'full,avx2,sse2') -split ',' | Where-Object { $_ })
+$cpu = Arg 'CPU' 'c32,c32p0,c32-t3,c32-t12,cbf16,cbf16p0,c16s'
+$gpu = Arg 'GPU' 'g32,g16s,g16sa,g16sa-cm0,g32-cm0,g16sa-hint,g32-sg0,g16sa-shm0'
+$only = @((Arg 'ONLY' '') -split ';' | Where-Object { $_ })
+$validation = Arg 'VALIDATION' '0'
+$dump = Arg 'DUMP' ''
+$seed = Arg 'SEED' '1'
+$timeout = [int](Arg 'TIMEOUT' '7200')
+
+$profiles = [ordered]@{
+    full     = ''
+    avx512   = 'avx512vnni,avx512bf16,avx512fp16'
+    avx2vnni = 'avx512'
+    avx2     = 'avx512,avxvnni,avxneconvert'
+    avx      = 'avx2'
+    sse2     = 'avx'
+}
+foreach ($p in $isa) { if (-not $profiles.Contains($p)) { throw "unknown isa profile '$p' (have: $($profiles.Keys -join ', '))" } }
+
+# ---------------------------------------------------------------- build
+$patched = @('src/cpu.cpp')
+git -C $src checkout -- src/cpu.cpp | Out-Host
+git -C $src apply --ignore-whitespace (Join-Path $hunt 'patches/cpu_mask.patch') | Out-Host
+if ($LASTEXITCODE) { Write-Host 'hunt/patches/cpu_mask.patch does not apply to this ref'; exit 1 }
+$fixPatch = $null
+if ($env:WB_ARG_PATCH64) {
+    $fixPatch = Join-Path $out 'applied.patch'
+    [IO.File]::WriteAllBytes($fixPatch, [Convert]::FromBase64String($env:WB_ARG_PATCH64))
+    git -C $src apply --ignore-whitespace --numstat $fixPatch | ForEach-Object { $patched += ($_ -split "`t")[2] }
+    git -C $src apply --ignore-whitespace $fixPatch | Out-Host
+    if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; git -C $src checkout -- src/cpu.cpp; exit 1 }
+    Write-Host "applied patch64 to: $($patched -join ' ')"
+}
+try {
+    Run cmake -S $hunt -B $build -A x64 -DNCNN_VULKAN=ON -DHUNT_FUZZ=off
+    Run cmake --build $build --config Release --parallel $env:WB_JOBS --target layersweep mwround
+} finally {
+    foreach ($f in $patched) { git -C $src checkout -- $f | Out-Host }
+}
+$layersweep = Join-Path $build 'Release/layersweep.exe'
+$mwround = Join-Path $build 'Release/mwround.exe'
+
+# ---------------------------------------------------------------- vulkan validation layer
+function Enable-Validation($kind) {
+    $dir = Join-Path $env:WB_CACHE 'vk-validation'
+    $json = Get-ChildItem -Path $dir -Recurse -Filter 'VkLayer_khronos_validation.json' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $json) {
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $zip = Join-Path $dir 'layers.zip'
+        $url = 'https://github.com/KhronosGroup/Vulkan-ValidationLayers/releases/download/nightly/Validation_Layers_Windows_64.zip'
+        & curl.exe -fL --retry 3 --retry-all-errors -o $zip $url
+        if ($LASTEXITCODE) { throw "could not download $url" }
+        Expand-Archive -Force $zip $dir
+        $json = Get-ChildItem -Path $dir -Recurse -Filter 'VkLayer_khronos_validation.json' | Select-Object -First 1
+    }
+    $settings = Join-Path $out 'vk_layer_settings.txt'
+    $lines = @(
+        'khronos_validation.debug_action = VK_DBG_LAYER_ACTION_LOG_MSG',
+        'khronos_validation.log_filename = stdout',
+        'khronos_validation.report_flags = error,warn',
+        'khronos_validation.enable_message_limit = true',
+        'khronos_validation.duplicate_message_limit = 3'
+    )
+    if ($kind -eq 'sync') { $lines += 'khronos_validation.validate_sync = true' }
+    if ($kind -eq 'gpuav') { $lines += @('khronos_validation.gpuav_enable = true', 'khronos_validation.gpuav_safe_mode = false') }
+    $lines | Set-Content $settings -Encoding ascii
+    $env:VK_ADD_LAYER_PATH = $json.DirectoryName
+    $env:VK_INSTANCE_LAYERS = 'VK_LAYER_KHRONOS_validation'
+    $env:VK_LAYER_SETTINGS_PATH = $settings
+    Write-Host "validation layer: $($json.FullName) ($kind)"
+}
+
+# ---------------------------------------------------------------- run with crash restarts
+# A probe that dies is restarted after the last CASE it printed; the death is recorded as a
+# CRASH line in its output file so tools/report.py can attribute it.
+function Invoke-Sweep($label, $exe, [string[]]$probeArgs, $mask) {
+    $file = Join-Path $raw "$label.txt"
+    Set-Content $file '' -NoNewline
+    $env:NCNN_CPU_MASK = $mask
+    $start = 0
+    for ($attempt = 0; $attempt -lt 300; $attempt++) {
+        $part = Join-Path $raw "$label.part.txt"
+        $argList = @($probeArgs + @('--start', "$start")) | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }
+        $p = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru `
+            -RedirectStandardOutput $part -RedirectStandardError (Join-Path $raw "$label.err.txt")
+        $null = $p.Handle
+        $rc = if ($p.WaitForExit($timeout * 1000)) { $p.ExitCode } else { $p.Kill(); 124 }
+        $text = Get-Content $part -Raw -ErrorAction SilentlyContinue
+        if ($null -eq $text) { $text = '' }
+        # the validation layer writes to the same stdout; tag its lines
+        $text = ($text -split "`r?`n" | ForEach-Object { if ($_ -match '^(Validation|VUID|SYNC-|UNASSIGNED|\s*Objects:|\s*\[\d+\])') { "VAL`t$_" } else { $_ } }) -join "`n"
+        Add-Content $file $text
+        if ($text -match '(?m)^DONE\t') { break }
+        $cases = [regex]::Matches($text, '(?m)^CASE\t(\d+)\t')
+        if ($cases.Count -eq 0) { Add-Content $file "CRASH`t$label`texit=$rc`tbefore any case"; break }
+        $last = [int]$cases[$cases.Count - 1].Groups[1].Value
+        Add-Content $file "CRASH`t$label`texit=$rc`tcase=$last"
+        Write-Host "$label crashed (exit $rc) in case $last, restarting after it"
+        $start = $last + 1
+    }
+    Remove-Item Env:NCNN_CPU_MASK -ErrorAction SilentlyContinue
+    return $file
+}
+
+$common = @('--seed', $seed) + ($only | ForEach-Object { @('--only', $_) }) + $specs
+$labels = @()
+if ($mode -in 'sweep', 'all') {
+    $first = $true
+    foreach ($p in $isa) {
+        $g = if ($first -and $validation -eq '0') { $gpu } else { 'none' }
+        $a = @('--cpu', $cpu, '--gpu', $g)
+        if ($dump) { $a += @('--dump', (Join-Path $raw "dump-msvc-$p.txt"), '--dump-cfg', $dump) }
+        $f = Invoke-Sweep "msvc-$p" $layersweep ($a + $common) $profiles[$p]
+        $labels += "msvc-$p=$f"
+        $first = $false
+    }
+    if ($validation -ne '0' -and $gpu -ne 'none') {
+        Enable-Validation $validation
+        $f = Invoke-Sweep "msvc-gpu-val-$validation" $layersweep (@('--cpu', 'none', '--gpu', $gpu) + $common) ''
+        $labels += "msvc-gpu-val-$validation=$f"
+        Remove-Item Env:VK_INSTANCE_LAYERS, Env:VK_ADD_LAYER_PATH, Env:VK_LAYER_SETTINGS_PATH -ErrorAction SilentlyContinue
+    }
+}
+if ($mode -in 'mwround', 'all') {
+    $mwArgs = @('--keep', $raw) + ($only | ForEach-Object { @('--only', $_) }) + $specs
+    $f = Invoke-Sweep 'msvc-mwround' $mwround $mwArgs ''
+    # mwround has no DONE line; its SUMMARY line ends the run
+    $labels += "msvc-mwround=$f"
+}
+
+Run python (Join-Path $hunt 'tools/report.py') (Join-Path $out 'summary.md') (Join-Path $out 'hunt.xml') (Join-Path $hunt 'known.txt') @labels
+exit 0

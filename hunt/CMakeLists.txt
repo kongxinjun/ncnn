@@ -1,0 +1,76 @@
+# hunt: test-only superbuild. Builds ncnn from the parent directory together with the hunt
+# probes and fuzz targets, so sanitizer flags reach both and internal headers are available.
+#
+#   cmake -S hunt -B build-hunt -DNCNN_VULKAN=ON
+#   cmake -S hunt -B build-hunt-asan -DHUNT_SANITIZE=address,undefined
+#   cmake -S hunt -B build-hunt-fuzz -DCMAKE_CXX_COMPILER=clang++ -DHUNT_FUZZ=libfuzzer -DHUNT_SANITIZE=address
+#
+# See hunt/README.md.
+
+cmake_minimum_required(VERSION 3.15)
+project(ncnn_hunt C CXX)
+
+set(HUNT_SANITIZE "" CACHE STRING "comma separated -fsanitize= list for ncnn and the probes (gcc/clang)")
+set(HUNT_FUZZ "driver" CACHE STRING "fuzz targets: driver (plain mutation loop), libfuzzer (clang -fsanitize=fuzzer) or off")
+
+# ncnn defaults for a test build
+set(NCNN_BUILD_TESTS OFF CACHE BOOL "")
+set(NCNN_BUILD_BENCHMARK OFF CACHE BOOL "")
+set(NCNN_BUILD_TOOLS OFF CACHE BOOL "")
+set(NCNN_BUILD_EXAMPLES OFF CACHE BOOL "")
+set(NCNN_INSTALL_SDK OFF CACHE BOOL "")
+set(NCNN_DISABLE_RTTI OFF CACHE BOOL "")
+
+if(HUNT_SANITIZE)
+    string(REPLACE ";" "," _san "${HUNT_SANITIZE}")
+    set(_sanflags "-fsanitize=${_san} -fno-omit-frame-pointer -fno-sanitize-recover=all")
+    if("${_san}" MATCHES "undefined")
+        # outptr += on null in gemm tails is harmless and would abort the run (see README)
+        set(_sanflags "${_sanflags} -fno-sanitize=pointer-overflow")
+    endif()
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${_sanflags}")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${_sanflags}")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=${_san}")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=${_san}")
+endif()
+
+if(HUNT_FUZZ STREQUAL "libfuzzer")
+    # instrument ncnn too, so libFuzzer sees coverage inside the loaders
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=fuzzer-no-link")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=fuzzer-no-link")
+endif()
+
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/.. ncnn)
+
+if(MSVC)
+    add_definitions(/wd4996)
+endif()
+
+add_library(hunt STATIC common/hunt.cpp)
+target_link_libraries(hunt PUBLIC ncnn)
+target_include_directories(hunt PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/layer
+    ${CMAKE_CURRENT_BINARY_DIR}/ncnn/src)
+
+add_executable(layersweep probes/layersweep.cpp)
+target_link_libraries(layersweep PRIVATE hunt)
+
+if(NCNN_STRING)
+    add_executable(mwround probes/mwround.cpp)
+    target_link_libraries(mwround PRIVATE hunt)
+    target_include_directories(mwround PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_BINARY_DIR}/ncnn/src)
+endif()
+
+if(NOT HUNT_FUZZ STREQUAL "off")
+    foreach(t fuzz_net)
+        if(HUNT_FUZZ STREQUAL "libfuzzer")
+            add_executable(${t} fuzz/${t}.cpp)
+            target_link_options(${t} PRIVATE -fsanitize=fuzzer)
+        else()
+            add_executable(${t} fuzz/${t}.cpp fuzz/fuzz_driver.cpp)
+        endif()
+        target_link_libraries(${t} PRIVATE ncnn)
+    endforeach()
+endif()

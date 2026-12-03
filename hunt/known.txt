@@ -1,0 +1,3 @@
+# Known upstream issues; failures matching a regex here are reported as "known" in tools/report.py.
+# format: regex <TAB> note.  The regex sees "<build label>\t<config>\t<case id>".
+c16sa[^\t]*\tconv2d[^\t]*:k=3,s=1,d=1	arm fp16sa winograd F(6,3) error, Tencent/ncnn#7096 (B1)

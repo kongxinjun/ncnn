@@ -1,0 +1,10 @@
+--- src/gpu.cpp	2026-11-17 00:12:20
++++ build-scratch/src-fd/src/gpu.cpp	2026-11-17 00:29:15
+@@ -506,6 +506,7 @@
+             type = 2;
+         if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+             type = 3;
++        if (getenv("NCNN_FAKE_TYPE")) type = atoi(getenv("NCNN_FAKE_TYPE"));
+     }
+ 
+     // mali
