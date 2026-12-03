@@ -230,3 +230,12 @@ input = $ow,$oh,$k*$k : 0,1
 grid = k=1,3 s=1,2 p=0,1 cin=3,8,16,17 cout=4,8,16,17 w=5,9 h=6 ow=floor(($w+2*$p-$k)/$s)+1 oh=floor(($h+2*$p-$k)/$s)+1
 nogpu = 1
 sample = 0
+
+[conv2d-dil-small]
+# dilated convolution whose output is smaller than the dilation (x86 with packing off takes the
+# dilation1 path at create time but not at forward time)
+type = Convolution
+param = 0=$cout 1=$k 2=$d 4=$p 5=1 6=$cout*$cin*$k*$k
+input = $w,$h,$cin
+grid = k=1,3 d=2,3 p=0,1,2 cin=1,4,16 cout=1,4,16 w=1,2,3,5 h=1,2,4
+when = $w + 2*$p >= ($k-1)*$d+1 && $h + 2*$p >= ($k-1)*$d+1
