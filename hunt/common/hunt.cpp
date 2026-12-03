@@ -494,85 +494,87 @@ static std::string expand_param(const std::string& param, const Vars& vars, bool
     return out;
 }
 
+static bool grid_vars(const Spec& spec, unsigned long long linear, Vars& vars, std::string* id)
+{
+    // decode a mixed-radix grid index (first axis fastest) and evaluate the axis values
+    vars.clear();
+    if (id) *id = spec.name;
+    bool ok = true;
+    for (size_t i = 0; i < spec.grid.size(); i++)
+    {
+        const std::vector<std::string>& vals = spec.grid[i].second;
+        const std::string& vs = vals[linear % vals.size()];
+        linear /= vals.size();
+        bool ok1 = true;
+        // grid values may reference earlier axes
+        vars[spec.grid[i].first] = eval_expr(vs, vars, &ok1);
+        ok = ok && ok1;
+        if (id) *id += (i == 0 ? ":" : ",") + spec.grid[i].first + "=" + vs;
+    }
+    if (ok && !spec.when.empty())
+    {
+        bool ok1 = true;
+        ok = eval_expr(spec.when, vars, &ok1) != 0 && ok1;
+    }
+    return ok;
+}
+
+static bool build_case(const Spec& spec, unsigned long long linear, Case& c)
+{
+    c.spec = &spec;
+    if (!grid_vars(spec, linear, c.vars, &c.id)) return false;
+    bool ok = true;
+    c.param = expand_param(spec.param, c.vars, ok);
+    for (size_t i = 0; ok && i < spec.inputs.size(); i++)
+    {
+        std::vector<int> shape;
+        for (size_t j = 0; j < spec.inputs[i].shape.size(); j++)
+        {
+            bool ok1 = true;
+            double v = eval_expr(spec.inputs[i].shape[j], c.vars, &ok1);
+            if (!ok1 || v < 1) return false;
+            shape.push_back((int)v);
+        }
+        c.shapes.push_back(shape);
+        bool ok1 = true, ok2 = true;
+        c.lo.push_back((float)eval_expr(spec.inputs[i].lo, c.vars, &ok1));
+        c.hi.push_back((float)eval_expr(spec.inputs[i].hi, c.vars, &ok2));
+        ok = ok && ok1 && ok2;
+    }
+    return ok;
+}
+
 void expand_cases(const Spec& spec, std::vector<Case>& cases, unsigned int seed)
 {
-    std::vector<Case> all;
-    std::vector<size_t> idx(spec.grid.size(), 0);
-    for (;;)
-    {
-        Case c;
-        c.spec = &spec;
-        std::string id = spec.name;
-        bool ok = true;
-        for (size_t i = 0; i < spec.grid.size(); i++)
-        {
-            const std::string& name = spec.grid[i].first;
-            const std::string& vs = spec.grid[i].second[idx[i]];
-            bool ok1 = true;
-            // grid values may reference earlier axes
-            c.vars[name] = eval_expr(vs, c.vars, &ok1);
-            ok = ok && ok1;
-            id += (i == 0 ? ":" : ",") + name + "=" + vs;
-        }
-        c.id = id;
-        if (ok && !spec.when.empty())
-        {
-            bool ok1 = true;
-            ok = eval_expr(spec.when, c.vars, &ok1) != 0 && ok1;
-        }
-        if (ok)
-        {
-            c.param = expand_param(spec.param, c.vars, ok);
-        }
-        for (size_t i = 0; ok && i < spec.inputs.size(); i++)
-        {
-            std::vector<int> shape;
-            for (size_t j = 0; j < spec.inputs[i].shape.size(); j++)
-            {
-                bool ok1 = true;
-                double v = eval_expr(spec.inputs[i].shape[j], c.vars, &ok1);
-                if (!ok1 || v < 1)
-                {
-                    ok = false;
-                    break;
-                }
-                shape.push_back((int)v);
-            }
-            c.shapes.push_back(shape);
-            bool ok1 = true, ok2 = true;
-            c.lo.push_back((float)eval_expr(spec.inputs[i].lo, c.vars, &ok1));
-            c.hi.push_back((float)eval_expr(spec.inputs[i].hi, c.vars, &ok2));
-            ok = ok && ok1 && ok2;
-        }
-        if (ok) all.push_back(c);
+    // pass 1: grid points that pass "when" (cheap, only the axis variables)
+    unsigned long long total = 1;
+    for (size_t i = 0; i < spec.grid.size(); i++) total *= spec.grid[i].second.size();
+    std::vector<unsigned long long> points;
+    Vars vars;
+    for (unsigned long long l = 0; l < total; l++)
+        if (grid_vars(spec, l, vars, 0)) points.push_back(l);
 
-        // next grid point
-        size_t k = 0;
-        for (; k < idx.size(); k++)
-        {
-            if (++idx[k] < spec.grid[k].second.size()) break;
-            idx[k] = 0;
-        }
-        if (k == idx.size()) break;
-    }
-
-    if (spec.sample > 0 && (int)all.size() > spec.sample)
+    // pass 2: deterministic subset that always keeps the first and the last point, then the
+    // full expansion (param text, shapes) of the chosen points only
+    if (spec.sample > 0 && (int)points.size() > spec.sample)
     {
-        // deterministic subset that always keeps the first and the last grid point
         Rng rng(seed ^ hash_str(spec.name));
-        std::vector<size_t> order(all.size());
+        std::vector<size_t> order(points.size());
         for (size_t i = 0; i < order.size(); i++) order[i] = i;
         for (size_t i = order.size() - 1; i > 0; i--) std::swap(order[i], order[rng.next() % (i + 1)]);
         std::vector<size_t> keep(order.begin(), order.begin() + spec.sample);
         keep.push_back(0);
-        keep.push_back(all.size() - 1);
+        keep.push_back(points.size() - 1);
         std::sort(keep.begin(), keep.end());
         keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
-        for (size_t i = 0; i < keep.size(); i++) cases.push_back(all[keep[i]]);
+        std::vector<unsigned long long> chosen;
+        for (size_t i = 0; i < keep.size(); i++) chosen.push_back(points[keep[i]]);
+        points.swap(chosen);
     }
-    else
+    for (size_t i = 0; i < points.size(); i++)
     {
-        cases.insert(cases.end(), all.begin(), all.end());
+        Case c;
+        if (build_case(spec, points[i], c)) cases.push_back(c);
     }
 }
 
