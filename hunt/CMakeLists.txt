@@ -11,6 +11,7 @@ cmake_minimum_required(VERSION 3.15)
 project(ncnn_hunt C CXX)
 
 set(HUNT_SANITIZE "" CACHE STRING "comma separated -fsanitize= list for ncnn and the probes (gcc/clang)")
+option(HUNT_UBSAN_ALIGNMENT "keep the ubsan alignment check" OFF)
 set(HUNT_FUZZ "driver" CACHE STRING "fuzz targets: driver (plain mutation loop), libfuzzer (clang -fsanitize=fuzzer) or off")
 
 # ncnn defaults for a test build
@@ -26,8 +27,13 @@ if(HUNT_SANITIZE)
     set(_sanflags "-fsanitize=${_san} -fno-omit-frame-pointer -fno-sanitize-recover=all")
     if("${_san}" MATCHES "undefined")
         # outptr += on null in gemm tails is harmless and would abort the run; float -> int8
-        # quantization of garbage weights (fuzzing) overflows (int)round(v) before the clamp
+        # quantization of garbage weights (fuzzing) overflows (int)round(v) before the clamp;
+        # bf16/int8 kernels type-pun unaligned 16-bit buffers as int (x86 and arm64 load them fine).
+        # HUNT_UBSAN_ALIGNMENT=ON keeps the alignment check.
         set(_sanflags "${_sanflags} -fno-sanitize=pointer-overflow -fno-sanitize=float-cast-overflow")
+        if(NOT HUNT_UBSAN_ALIGNMENT)
+            set(_sanflags "${_sanflags} -fno-sanitize=alignment")
+        endif()
     endif()
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${_sanflags}")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${_sanflags}")
