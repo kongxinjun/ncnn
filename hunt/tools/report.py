@@ -67,6 +67,8 @@ def main():
                 last_run = line
             elif tag == 'CRASH':
                 crashes.append((label, line, last_case + '\n' + last_run))
+            elif tag == 'VALCHECK':
+                headers.setdefault(label, []).append(line)
             elif tag == 'VAL':
                 msg = '\t'.join(f[1:])
                 vid = re.search(r'(VUID-[\w-]+|SYNC-[\w-]+|UNASSIGNED-[\w-]+)', msg)

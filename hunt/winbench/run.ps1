@@ -96,6 +96,8 @@ function Enable-Validation($kind) {
     $env:VK_ADD_LAYER_PATH = $json.DirectoryName
     $env:VK_INSTANCE_LAYERS = 'VK_LAYER_KHRONOS_validation'
     $env:VK_LAYER_SETTINGS_PATH = $settings
+    # the loader logs each layer it inserts; the report greps it to prove the layer was active
+    $env:VK_LOADER_DEBUG = 'layer'
     Write-Host "validation layer: $($json.FullName) ($kind)"
 }
 
@@ -147,7 +149,11 @@ if ($mode -in 'sweep', 'all') {
         Enable-Validation $validation
         $f = Invoke-Sweep "msvc-gpu-val-$validation" $layersweep (@('--cpu', 'none', '--gpu', $gpu) + $common) ''
         $labels += "msvc-gpu-val-$validation=$f"
-        Remove-Item Env:VK_INSTANCE_LAYERS, Env:VK_ADD_LAYER_PATH, Env:VK_LAYER_SETTINGS_PATH -ErrorAction SilentlyContinue
+        $active = @(Select-String -Path (Join-Path $raw "msvc-gpu-val-$validation.err.txt") -Pattern 'VK_LAYER_KHRONOS_validation' -SimpleMatch | Select-Object -First 3)
+        $proof = if ($active) { "validation layer active: $($active[0].Line.Trim())" } else { 'validation layer NOT seen in the loader log: the run did not validate anything' }
+        Write-Host $proof
+        Add-Content $f "VALCHECK`t$proof"
+        Remove-Item Env:VK_INSTANCE_LAYERS, Env:VK_ADD_LAYER_PATH, Env:VK_LAYER_SETTINGS_PATH, Env:VK_LOADER_DEBUG -ErrorAction SilentlyContinue
     }
 }
 if ($mode -in 'mwround', 'all') {
