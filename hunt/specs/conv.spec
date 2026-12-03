@@ -66,6 +66,33 @@ when = $c % $g == 0
 sample = 500
 tol = fp32:0.02 fp16s:0.03 fp16a:0.05 bf16:0.05
 
+[convdw2d-int8-s8]
+# int8 weights as ncnn2int8 writes them (elemsize 1) with per-group scales
+type = ConvolutionDepthWise
+param = 0=$c*$m 1=$k 3=$s 4=$p 5=1 6=$c*$m*$c/$g*$k*$k 7=$g 8=$q 9=$act
+input = $w,$h,$c
+w0 = s8
+w2 = u 50 150
+w3 = qin
+w4 = c 12.0
+grid = q=1,101 act=0,1 m=1,2 g=1,2,3,4,8,16,17,32 c=8,16,17,24,32,48,64 k=1,3,5 s=1,2 p=1 w=5,8,15,16 h=4,9
+when = $c % $g == 0 && ($c*$m) % $g == 0
+sample = 700
+tol = fp32:0.02 fp16s:0.03 fp16a:0.05 bf16:0.05
+
+[conv2d-int8-s8]
+type = Convolution
+param = 0=$cout 1=$k 3=$s 4=$p 5=1 6=$cout*$cin*$k*$k 8=$q 9=$act
+input = $w,$h,$cin
+w0 = s8
+w2 = u 50 150
+w3 = qin
+w4 = c 12.0
+grid = q=1,101 act=0,1 k=1,3 s=1,2 p=0,1 cin=1,3,8,16,17,32,64 cout=1,4,8,16,17,32,64 w=1,4,7,16 h=3,8
+when = $w + 2*$p >= $k && $h + 2*$p >= $k
+sample = 500
+tol = fp32:0.02 fp16s:0.03 fp16a:0.05 bf16:0.05
+
 [deconv2d]
 type = Deconvolution
 param = 0=$cout 1=$k 2=$d 3=$s 4=$p 5=1 6=$cout*$cin*$k*$k 9=$act 18=$op 19=$op
