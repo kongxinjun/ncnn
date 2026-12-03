@@ -364,7 +364,10 @@ int main(int argc, char** argv)
             }
             if (dump && (dump_cfgs.empty() || dump_cfgs.find("," + cfg.name + ",") != std::string::npos)) dump_out(dump, c.id + "|" + cfg.name, out);
 
-            hunt::Stats st = hunt::compare(out, ref[round_mode], cfg.dtype);
+            double in_absmax = 0;
+            for (size_t i = 0; i < c.lo.size(); i++)
+                if (spec.inputs[i].kind == 0) in_absmax = std::max(in_absmax, (double)std::max(fabs(c.lo[i]), fabs(c.hi[i])));
+            hunt::Stats st = hunt::compare(out, ref[round_mode], cfg.dtype, in_absmax * 1e-3);
             double tol = hunt::default_tol(cfg.dtype);
             static const char* dtype_names[] = {"fp32", "fp16s", "fp16a", "bf16", "int8"};
             std::map<std::string, double>::const_iterator ti = spec.tol.find(dtype_names[cfg.dtype]);

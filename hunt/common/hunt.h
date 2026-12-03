@@ -126,7 +126,9 @@ struct Stats
     std::string shape_msg;
 };
 
-Stats compare(const std::vector<ncnn::Mat>& out, const std::vector<ncnn::Mat>& ref, int dtype);
+// scale_floor: lower bound of the normalizer, so all-tiny references (swish(-100)) do not turn
+// rounding noise into relative errors of 1; layersweep passes 1e-3 * max |input|
+Stats compare(const std::vector<ncnn::Mat>& out, const std::vector<ncnn::Mat>& ref, int dtype, double scale_floor = 0);
 double default_tol(int dtype);
 
 std::string mat_shape_str(const ncnn::Mat& m);

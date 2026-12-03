@@ -1332,7 +1332,7 @@ static double ulp_of(double ref, int dtype)
     return ldexp(1.0, e - 1 - mant);
 }
 
-Stats compare(const std::vector<ncnn::Mat>& out, const std::vector<ncnn::Mat>& ref, int dtype)
+Stats compare(const std::vector<ncnn::Mat>& out, const std::vector<ncnn::Mat>& ref, int dtype, double scale_floor)
 {
     Stats s;
     s.max_abs = s.ref_max = s.nerr = s.max_rel = s.max_ulp = s.p99_ulp = 0;
@@ -1422,12 +1422,12 @@ Stats compare(const std::vector<ncnn::Mat>& out, const std::vector<ncnn::Mat>& r
             }
         }
     }
-    s.nerr = s.max_abs / std::max(s.ref_max, 1e-30);
+    s.nerr = s.max_abs / std::max(std::max(s.ref_max, scale_floor), 1e-30);
     // int8 outputs (requantize): +-1 is a rounding difference of the float rescale, not an error
     if (!ref.empty() && ref[0].elemsize == 1u) s.nerr = std::max(0.0, s.max_abs - 1) / std::max(s.ref_max, 1.0);
     // all-zero reference (e.g. LayerNorm over one element): absolute error, scaled down so
     // rounding noise around 0 does not count as a failure of the relative bound
-    if (s.ref_max == 0) s.nerr = s.max_abs * 0.1;
+    if (s.ref_max == 0 && scale_floor == 0) s.nerr = s.max_abs * 0.1;
     if (!ulps.empty())
     {
         size_t k = (size_t)(ulps.size() * 0.99);

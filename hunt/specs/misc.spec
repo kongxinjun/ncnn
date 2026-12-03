@@ -10,13 +10,14 @@ grid = op=0,1,2,3,4,5,6,7,8,10,11 bw=0,1 bh=0,1 bc=0,1 w=1,3,4,8,16,17 h=1,5,16 
 sample = 1200
 
 [binaryop-rank]
-# operands of different rank. ncnn aligns the lower-rank blob to the OUTER axes (binaryop.cpp
-# "expand inner axes"): a 2d b (w,h) acts as (1, w, h) against a 3d a, a 1d b matches c or w
+# operands of different rank (docs/developer-guide/binaryop-broadcasting.md): the lower-rank
+# blob must match the axes it is aligned to exactly; size-1 broadcasting inside it is not
+# defined for implicit broadcast (pnnx inserts a reshape to make it explicit)
 type = BinaryOp
 param = 0=$op
 input = $w,$h,$c : -3,3
-input = ($bh ? $h : 1), $c : 0.5,3
-grid = op=0,1,2,3,4,5 bh=0,1 w=1,4,7,16,17,32 h=1,3,8,16 c=1,4,8,16,17
+input = $h, $c : 0.5,3
+grid = op=0,1,2,3,4,5 w=1,4,7,16,17,32 h=1,3,8,16 c=1,4,8,16,17
 sample = 400
 
 [binaryop-rank1]
