@@ -785,13 +785,6 @@ public:
     }
 };
 
-static float round_value(float v, int mode)
-{
-    if (mode == 1) return ncnn::float16_to_float32(ncnn::float32_to_float16(v));
-    if (mode == 2) return ncnn::bfloat16_to_float32(ncnn::float32_to_bfloat16(v));
-    return v;
-}
-
 int prepare_case(const Case& c, LayerData& d, unsigned int seed, std::string& err)
 {
     const Spec& spec = *c.spec;
@@ -915,32 +908,43 @@ static int forward_cpu_layer(ncnn::Layer* op, const std::vector<ncnn::Mat>& in, 
     return op->forward(in, out, opt);
 }
 
+// round a fp32 mat through fp16 / bf16 with the same cast routines the layers' inputs go through
+static ncnn::Mat round_mat(const ncnn::Mat& m, int mode)
+{
+    ncnn::Option opt;
+    opt.num_threads = 1;
+    opt.use_packing_layout = false;
+    ncnn::Mat h, f;
+    if (mode == 1)
+    {
+        ncnn::cast_float32_to_float16(m, h, opt);
+        ncnn::cast_float16_to_float32(h, f, opt);
+    }
+    else
+    {
+        ncnn::cast_float32_to_bfloat16(m, h, opt);
+        ncnn::cast_bfloat16_to_float32(h, f, opt);
+    }
+    return f;
+}
+
 int run_naive(const std::string& type, const LayerData& d, int round_mode, std::vector<ncnn::Mat>& out, std::string& err)
 {
     std::vector<ncnn::Mat> weights(d.weights.size());
     for (size_t i = 0; i < weights.size(); i++)
     {
         if (round_mode && d.weights[i].elemsize == 4u)
-        {
-            weights[i] = d.weights[i].clone();
-            float* p = weights[i];
-            for (size_t k = 0; k < weights[i].total(); k++) p[k] = round_value(p[k], round_mode);
-        }
+            weights[i] = round_mat(d.weights[i], round_mode);
         else
             weights[i] = d.weights[i];
     }
     std::vector<ncnn::Mat> in(d.inputs.size());
     for (size_t i = 0; i < in.size(); i++)
     {
-        in[i] = d.inputs[i].clone();
-        if (round_mode && in[i].elemsize == 4u && d.input_kinds[i] == 0)
-        {
-            for (int q = 0; q < in[i].c; q++)
-            {
-                float* p = in[i].channel(q);
-                for (int k = 0; k < in[i].w * in[i].h * in[i].d; k++) p[k] = round_value(p[k], round_mode);
-            }
-        }
+        if (round_mode && d.inputs[i].elemsize == 4u && d.input_kinds[i] == 0)
+            in[i] = round_mat(d.inputs[i], round_mode);
+        else
+            in[i] = d.inputs[i].clone();
     }
 
     ncnn::Layer* op = ncnn::create_layer_naive(type.c_str());
@@ -1419,6 +1423,8 @@ Stats compare(const std::vector<ncnn::Mat>& out, const std::vector<ncnn::Mat>& r
         }
     }
     s.nerr = s.max_abs / std::max(s.ref_max, 1e-30);
+    // int8 outputs (requantize): +-1 is a rounding difference of the float rescale, not an error
+    if (!ref.empty() && ref[0].elemsize == 1u) s.nerr = std::max(0.0, s.max_abs - 1) / std::max(s.ref_max, 1.0);
     // all-zero reference (e.g. LayerNorm over one element): absolute error, scaled down so
     // rounding noise around 0 does not count as a failure of the relative bound
     if (s.ref_max == 0) s.nerr = s.max_abs * 0.1;

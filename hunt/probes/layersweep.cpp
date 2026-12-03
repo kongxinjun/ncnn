@@ -309,7 +309,21 @@ int main(int argc, char** argv)
         for (size_t k = 0; k < run.size(); k++)
         {
             const hunt::Config& cfg = *run[k];
-            const int round_mode = (cfg.dtype == 1 || cfg.dtype == 2) ? 1 : cfg.dtype == 3 ? 2 : 0;
+            int round_mode = (cfg.dtype == 1 || cfg.dtype == 2) ? 1 : cfg.dtype == 3 ? 2 : 0;
+            if (!cfg.gpu && round_mode)
+            {
+                // a cpu layer without that storage type keeps fp32 blobs and weights: plain reference
+                static std::map<std::string, std::pair<bool, bool> > storage;
+                if (!storage.count(spec.type))
+                {
+                    ncnn::Layer* l = ncnn::create_layer_cpu(spec.type.c_str());
+                    l->load_param(d.pd);
+                    storage[spec.type] = std::make_pair(l->support_fp16_storage, l->support_bf16_storage);
+                    delete l;
+                }
+                const std::pair<bool, bool> st = storage[spec.type];
+                if ((round_mode == 1 && !st.first) || (round_mode == 2 && !st.second)) round_mode = 0;
+            }
             if (!have_ref[round_mode])
             {
                 if (hunt::run_naive(spec.type, d, round_mode, ref[round_mode], err) != 0)
