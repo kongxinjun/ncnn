@@ -10,6 +10,7 @@
 #   fuzz_runs=N (default 200000)  fuzz_forward=0|1  fuzz_format=text|bin
 #   cc=gcc|clang                  compiler (clang + mode=fuzz builds a libFuzzer target)
 #   patch64=<base64 git diff>     applied to the source before building
+#   patch64gz=<base64 of gzip>    the same, for patches whose base64 is longer than about 4K
 set -euo pipefail
 
 src="$WB_SRC"
@@ -44,8 +45,13 @@ declare -A profiles=(
 patched=(src/cpu.cpp)
 git -C "$src" checkout -- src/cpu.cpp
 git -C "$src" apply --ignore-whitespace "$hunt/patches/cpu_mask.patch"
+if [ -n "${WB_ARG_PATCH64GZ:-}" ]; then
+  # WSL truncates long environment values (about 4K), gzip keeps bigger patches under it
+  echo "$WB_ARG_PATCH64GZ" | base64 -d | gunzip > "$out/applied.patch"
+  WB_ARG_PATCH64=gz
+fi
 if [ -n "${WB_ARG_PATCH64:-}" ]; then
-  echo "$WB_ARG_PATCH64" | base64 -d > "$out/applied.patch"
+  [ "$WB_ARG_PATCH64" = gz ] || echo "$WB_ARG_PATCH64" | base64 -d > "$out/applied.patch"
   while read -r _ _ f; do patched+=("$f"); done < <(git -C "$src" apply --numstat "$out/applied.patch")
   git -C "$src" apply --ignore-whitespace "$out/applied.patch"
   echo "applied patch64 to: ${patched[*]}"
