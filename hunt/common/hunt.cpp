@@ -11,6 +11,7 @@
 #if NCNN_VULKAN
 #include "command.h"
 #include "gpu.h"
+#include "layer/vulkan/gemm_vulkan.h"
 #endif
 
 #include <algorithm>
@@ -1233,6 +1234,20 @@ int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int 
     }
 
     int ret = op->create_pipeline(opt);
+    if (ret == 0 && type == "Gemm" && dynamic_cast<const ncnn::Gemm_vulkan*>(op))
+    {
+        // which gemm path ran (#7304 bf16 emulation is chosen at create_pipeline)
+        const ncnn::Gemm_vulkan* g = dynamic_cast<const ncnn::Gemm_vulkan*>(op);
+        static std::string last;
+        char buf[96];
+        snprintf(buf, sizeof(buf), "cm=%d bf16emu=%d", g->use_cooperative_matrix ? 1 : 0, g->use_bf16_cooperative_matrix_emulation ? 1 : 0);
+        const std::string key = cfg.name + " " + buf;
+        if (key != last)
+        {
+            printf("PATH\t%s\tGemm\t%s\n", cfg.name.c_str(), buf);
+            last = key;
+        }
+    }
     if (ret != 0 || !op->support_vulkan)
     {
         op->destroy_pipeline(opt);
