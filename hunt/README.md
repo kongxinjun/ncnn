@@ -132,3 +132,82 @@ with kv cache, Vulkan fp16 arithmetic precision. Gaps this harness closes:
 
 Not covered: AMD integrated GPU (excluded on purpose), kv-cache SDPA/MHA beyond what
 `legacy/winbench/llmdiff.cpp` does, real weights (use `legacy/` realw), ARM-only kernels on win-bench.
+
+## Round 11 (2026-12-10)
+
+Direction change: the owner's merged ncnn PRs are mostly Vulkan and merged within a day, the
+CPU-only ones sit open; nihui's last two weeks are almost all new Vulkan code (allocator / memory
+rework #7390 #7391 #7381 #7375 #7351 #7303, cooperative matrix #7304 #7352 #7319 #7283 #7364,
+Conv3D #7308, oversized dispatch #7347, padded pack4 permute #7376, and the open fused-norm /
+softmax / reduction / subgroup GEMM PRs #7392-#7400). Round 10's best finding (grouped int8
+output never written) was only visible when the unwritten memory happened to hold garbage. So
+this round adds property tests that do not depend on luck, and moves the effort to Vulkan
+lifecycle, memory and synchronization.
+
+### A. poison property test (cpu and vulkan)
+
+| piece | what |
+|---|---|
+| `patches/poison_malloc.patch` | test-only hook in `ncnn::fastMalloc` (applied at build time like `cpu_mask.patch`, always applied by `winbench/run.*`, zero cost while unset): every fresh block, overread tail included, is filled with the current pattern. Covers Mats with a null allocator, every `create_pipeline` weight transform, packing / cast temporaries |
+| `common/poison.{h,cpp}` | patterns `nan` (0x7fc07fc0: NaN in fp32, fp16 and bf16), `ff`, `zero`, `rand`, `big`; `PoisonAllocator` (non-pooling cpu allocator for blob / workspace, so pooled reuse cannot hide stale data); `PoisonVkAllocator`: a fresh buffer per allocation in the memory type the real blob allocator picks (device-only on discrete GPUs, filled through a one-shot upload) or host-visible for staging, released only at `clear()` |
+| `layersweep --poison nan,rand` | every case and config runs once per pattern (cpu: hook + allocator; vulkan: blob / workspace / staging allocators); outputs must be bit-identical, a mismatch prints `PFAIL` with the differing word count and first index; non-finite outputs are already failures. `report.py` counts `PFAIL` per `cfg/poison` |
+| `mwround --poison P --tight P --repeat N` | lead 6: on a mismatch both sides are also compared with the naive layer (`nerr_a` in-memory model, `nerr_b` saved model) and the original model is run again in a fresh Net (`nerr_a2`); `--tight` puts the in-memory model right before poison bytes (zero-copy weights read past their end) |
+| `vklife --poison P`, `llmdiff poison=P` | the same allocators for whole models |
+
+Positive control: on master the ARM grouped int8 convolution (round 10 finding 2, still open
+upstream) gives 133 `PFAIL` = the 133 `FAIL`s of the plain comparison, with `nan` the unwritten
+outputs are NaN in every run instead of plausible garbage.
+
+### B. new upstream code, targeted
+
+- `specs/vknew.spec`: fused LayerNorm / RMSNorm / GroupNorm / InstanceNorm (rows, planes, 1D-4D,
+  outliers, odd and long widths), Softmax contiguous / strided / 4D / 151936-wide rows, Reduction
+  contiguous / multi-axis / all / 4D with long slices, Gemm subgroup and constant-B forms,
+  Convolution / Deconvolution subgroup GEMM (pack1 and pack4 out), Conv3D direct / 1x1x1 / GEMM /
+  winograd / coopmat. Run with `shm0` `sg0` `cm0` `wino0` `p0` so each new pipeline is chosen
+  (the subgroup GEMMs need `use_shader_local_memory=false`).
+- `specs/shape.spec`: the #7376 class (cstep mixed with w*h on padded pack4 channels) generalized
+  to Reshape (3->1/2/3/4, 4->3, 2->3, 1->3), Flatten, Concat / Slice 2D-4D, Crop (offsets and
+  axes form), Padding (channel padding, 4D), Tile, Permute 3D/4D, Reorg, ShuffleChannel,
+  PixelShuffle, Eltwise, Squeeze, ExpandDims, Unfold, on shapes whose channel stride is padded.
+- Open PRs are tested by merging them onto master in a scratch worktree and running the same
+  specs on both trees (`layersweep` built from each).
+
+### C. Vulkan lifecycle, memory, synchronization
+
+`probes/vklife.cpp`, whole models (real weights, or a seeded random reader for a bare .param):
+- `reload`: Net create / load / forward / destroy N times (1000+), every output bit-compared with
+  the first forward; `MEM` lines with process RSS and device-local heap usage from
+  `VK_EXT_memory_budget` every `--report` iterations, so growth shows as a leak;
+- `multi`: several Nets with different weight storage alive on one device, forwards interleaved,
+  one Net recreated every few rounds while the others keep running;
+- `threads`: one Net, N threads with their own Extractors;
+- `chain`: several Nets (dev / host / disk / tier weight storage) recorded into one external
+  `VkCompute`, compared with their own host extraction;
+- weight storage `dev host disk tier` (tier = 1 MB device + 2 MB host + file), configs
+  `g32 g16s g16sa gbf16` with `-light0 -cm0 -p0 -sg0`.
+Run under `HUNT_SANITIZE=address,undefined` (host ASan on MoltenVK) and under the validation
+layer (`sync`, `gpuav`; the loader log proves the layer was inserted). `layersweep` / `vklife`
+now call `destroy_gpu_instance()` before exit: ncnn's static destructor otherwise waits for the
+device after the layer's globals are gone and crashes under syncval, losing buffered output.
+
+On macOS the layer only loads through the loader: `NCNN_VULKAN_DRIVER=/opt/homebrew/lib/libvulkan.dylib`,
+`VK_LAYER_PATH` = a dir with `VkLayer_khronos_validation.json` whose `library_path` is absolute,
+`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, `VK_LAYER_SETTINGS_PATH`, and no `VK_ICD_FILENAMES`
+(simplevk then dlopens the ICD directly and bypasses the layer).
+
+### D. model-level
+
+`probes/llmdiff.cpp` (moved from `legacy/winbench`, built by the superbuild): the benchmark LLM
+decoders with random weights, prefill + kv-cache decode, per layer and end to end vs naive; new
+configs `gbf16 gbf16-cm0 g32-light0 g16sa-light0 g16sa-sg0 g16sa-shm0 g32-shm0 c32-light0 c16sa`
+and `poison=`. Real CNNs go through `vklife` (bitwise determinism across storage modes) and
+`legacy/` realw.
+
+### E. combinations
+
+`tools/pairwise.py cpu|gpu`: greedy all-pairs over isa x storage x packing x threads (1/3/12) x
+algorithm switch (wino0 / sgemm0 / w63off) x lightmode x input feeding (any / hint) — 28 cpu
+configs spread over the 6 x86 profiles, so avx512 / avx2vnni / avx get full sweeps instead of
+the int8-only runs of round 10 — and storage x coopmat x subgroup x slm x lightmode x feeding on
+the gpu (15 configs). `winbench/run.*` take `pairwise=1`.

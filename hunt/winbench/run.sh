@@ -13,6 +13,7 @@
 #   poison=nan,rand               layersweep --poison (patches/poison_malloc.patch is always applied)
 #   extra=<args>                  extra layersweep args, ';' separated
 #   mwargs=<args>                 extra mwround args, ';' separated
+#   pairwise=1                    cpu configs per isa from tools/pairwise.py (see run.ps1)
 set -euo pipefail
 
 src="$WB_SRC"
@@ -104,7 +105,11 @@ run_sweep() { # label exe mask args...
 labels=()
 if [ "$mode" = sweep ] || [ "$mode" = all ]; then
   for p in "${isa[@]}"; do
-    a=(--cpu "$cpu" --gpu none --seed "$seed")
+    c="$cpu"
+    if [ "${WB_ARG_PAIRWISE:-0}" != 0 ]; then
+      c="$(python3 "$hunt/tools/pairwise.py" cpu --isa "$(IFS=,; echo "${isa[*]}")" | awk -F'\t' -v p="$p" '$1 == p { print $2 }')"
+    fi
+    a=(--cpu "$c" --gpu none --seed "$seed")
     [ -n "${WB_ARG_POISON:-}" ] && a+=(--poison "$WB_ARG_POISON")
     if [ -n "${WB_ARG_EXTRA:-}" ]; then IFS=';' read -r -a ex <<< "$WB_ARG_EXTRA"; a+=("${ex[@]}"); fi
     [ -n "$dump" ] && a+=(--dump "$raw/dump-$tag-$p.txt" --dump-cfg "$dump")

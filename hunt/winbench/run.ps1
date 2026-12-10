@@ -16,6 +16,9 @@
 #   seed=N  timeout=<s per probe process>  patch64=<base64 git diff applied to the source first>
 #   poison=nan,rand               layersweep --poison (patches/poison_malloc.patch is always applied)
 #   extra=<args>                  extra layersweep args, ';' separated (e.g. --tol-scale;2)
+#   pairwise=1                    cpu configs per isa and gpu configs from tools/pairwise.py (all
+#                                 pairs of isa x storage x packing x threads x algorithm x lightmode x
+#                                 input feeding; gpu: storage x coopmat x subgroup x slm x lightmode x feeding)
 #   mwargs=<args>                 extra mwround args, ';' separated (e.g. --tight;nan;--repeat;3)
 $ErrorActionPreference = 'Stop'
 function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { Write-Host "$($args[0]) failed ($LASTEXITCODE)"; exit $LASTEXITCODE } }
@@ -40,6 +43,12 @@ $seed = Arg 'SEED' '1'
 $timeout = [int](Arg 'TIMEOUT' '7200')
 $poison = Arg 'POISON' ''
 $extra = @((Arg 'EXTRA' '') -split ';' | Where-Object { $_ })
+$pairCpu = @{}
+if ((Arg 'PAIRWISE' '0') -ne '0') {
+    foreach ($line in (& python (Join-Path $hunt 'tools/pairwise.py') cpu --isa ($isa -join ','))) { $kv = $line -split "`t"; $pairCpu[$kv[0]] = $kv[1] }
+    $gpu = ((& python (Join-Path $hunt 'tools/pairwise.py') gpu) -split "`t")[1]
+    Write-Host "pairwise gpu configs: $gpu"
+}
 $mwextra = @((Arg 'MWARGS' '') -split ';' | Where-Object { $_ })
 
 $profiles = [ordered]@{
@@ -147,7 +156,8 @@ if ($mode -in 'sweep', 'all') {
     $first = $true
     foreach ($p in $isa) {
         $g = if ($first -and $validation -eq '0') { $gpu } else { 'none' }
-        $a = @('--cpu', $cpu, '--gpu', $g)
+        $c = if ($pairCpu.Contains($p)) { $pairCpu[$p] } else { $cpu }
+        $a = @('--cpu', $c, '--gpu', $g)
         if ($dump) { $a += @('--dump', (Join-Path $raw "dump-msvc-$p.txt"), '--dump-cfg', $dump) }
         $f = Invoke-Sweep "msvc-$p" $layersweep ($a + $common) $profiles[$p]
         $labels += "msvc-$p=$f"
