@@ -88,3 +88,13 @@ if(NOT HUNT_FUZZ STREQUAL "off")
         target_link_libraries(${t} PRIVATE ncnn)
     endforeach()
 endif()
+
+if(NCNN_VULKAN AND NCNN_STRING)
+    add_executable(vklife probes/vklife.cpp)
+    target_link_libraries(vklife PRIVATE hunt)
+endif()
+
+# LLM decoders with kv cache vs naive (was legacy/winbench/llmdiff.cpp, Round 11 adds gpu bf16,
+# lightmode, subgroup / shader local memory configs and poison)
+add_executable(llmdiff probes/llmdiff.cpp)
+target_link_libraries(llmdiff PRIVATE hunt)

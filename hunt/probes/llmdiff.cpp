@@ -24,6 +24,8 @@
 //   ref        the naive reference itself: prefill-then-decode vs one long prefill (harness check)
 // Lines: ok|FAIL <TAB> case fields <TAB> key=value ...; LFAIL lines name the failing layers.
 #define _CRT_SECURE_NO_WARNINGS
+#include "poison.h"
+
 #include "cpu.h"
 #include "gpu.h"
 #include "layer.h"
@@ -404,6 +406,7 @@ struct Config
     const char* name;
     int gpu, fp16p, fp16s, fp16a, bf16s, threads, cm;
     float tl, te; // per-layer and end-to-end thresholds
+    int light, sg, shm; // Round 11: lightmode, subgroup ops, shader local memory (1 = default on)
 };
 
 static const Config g_configs[] = {
@@ -419,6 +422,16 @@ static const Config g_configs[] = {
     {"g32-cm0", 1, 0, 0, 0, 0, 1, 0, 1e-3f, 5e-3f},
     {"g16s-cm0", 1, 1, 1, 0, 0, 1, 0, 1e-2f, 5e-2f},
     {"g16sa-cm0", 1, 1, 1, 1, 0, 1, 0, 3e-2f, 1e-1f},
+    // Round 11: bf16 storage on the gpu, lightmode off, subgroup / shader local memory off
+    {"gbf16", 1, 0, 0, 0, 1, 1, 1, 3e-2f, 1e-1f},
+    {"gbf16-cm0", 1, 0, 0, 0, 1, 1, 0, 3e-2f, 1e-1f},
+    {"g32-light0", 1, 0, 0, 0, 0, 1, 1, 1e-3f, 5e-3f, 0, 1, 1},
+    {"g16sa-light0", 1, 1, 1, 1, 0, 1, 1, 3e-2f, 1e-1f, 0, 1, 1},
+    {"g16sa-sg0", 1, 1, 1, 1, 0, 1, 1, 3e-2f, 1e-1f, 1, 0, 1},
+    {"g16sa-shm0", 1, 1, 1, 1, 0, 1, 1, 3e-2f, 1e-1f, 1, 1, 0},
+    {"g32-shm0", 1, 0, 0, 0, 0, 1, 1, 1e-3f, 5e-3f, 1, 1, 0},
+    {"c32-light0", 0, 0, 0, 0, 0, 1, 1, 1e-3f, 5e-3f, 0, 1, 1},
+    {"c16sa", 0, 1, 1, 1, 0, 1, 1, 3e-2f, 1e-1f},
 };
 
 static const Config* find_config(const std::string& n)
@@ -428,9 +441,19 @@ static const Config* find_config(const std::string& n)
     return 0;
 }
 
+static bool explicit_flags(const Config& c)
+{
+    return c.light || c.sg || c.shm;
+}
+
 static void set_opt(ncnn::Option& opt, const Config& c)
 {
-    opt.lightmode = true;
+    opt.lightmode = explicit_flags(c) ? c.light != 0 : true;
+    if (explicit_flags(c))
+    {
+        opt.use_subgroup_ops = c.sg != 0;
+        opt.use_shader_local_memory = c.shm != 0;
+    }
     opt.num_threads = c.threads;
     opt.use_vulkan_compute = c.gpu;
     opt.use_packing_layout = true;
@@ -1051,7 +1074,12 @@ int main(int argc, char** argv)
         g_args[std::string(argv[i], eq - argv[i])] = eq + 1;
         if (strncmp(argv[i], "child=", 6) != 0) pass.push_back(argv[i]);
     }
-    if (g_args.count("child")) return child_main(arg("child", ""));
+    if (g_args.count("child"))
+    {
+        // Round 11: poison=<pattern> fills every fresh fastMalloc block (patches/poison_malloc.patch)
+        if (arg("poison", "") != "") hunt::set_poison(hunt::poison_from_name(arg("poison", "")));
+        return child_main(arg("child", ""));
+    }
 
     // parent: one child per x86 profile (NCNN_CPU_MASK is read once at startup), one for the gpu
     struct Profile

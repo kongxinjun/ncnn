@@ -512,5 +512,11 @@ int main(int argc, char** argv)
         printf("SUMMARY\t%s\tok=%d\tfail=%d\terr=%d\tskip=%d\tworst=%.3g\t%s\n", it->first.c_str(), s.ok, s.fail, s.err, s.skip, s.worst, s.worst_case.c_str());
     }
     printf("DONE\tfail=%d\n", total_fail);
+    fflush(stdout);
+#if NCNN_VULKAN
+    // explicit teardown: the validation layer's own globals are gone by the time ncnn's static
+    // destructor waits for the device idle, which crashes under syncval at exit
+    ncnn::destroy_gpu_instance();
+#endif
     return 0;
 }
