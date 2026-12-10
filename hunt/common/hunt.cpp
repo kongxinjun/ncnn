@@ -626,6 +626,12 @@ bool parse_config(const std::string& name, Config& cfg)
         opt.use_bf16_packed = opt.use_bf16_storage = true;
         cfg.dtype = 3;
     }
+    else if (base == "gbf16p")
+    {
+        // bf16 packed without bf16 storage
+        opt.use_bf16_packed = true;
+        cfg.dtype = 3;
+    }
     else if (base == "cbf16p0")
     {
         opt.use_bf16_packed = opt.use_bf16_storage = true;

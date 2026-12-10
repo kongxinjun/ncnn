@@ -19,6 +19,8 @@
 #   pairwise=1                    cpu configs per isa and gpu configs from tools/pairwise.py (all
 #                                 pairs of isa x storage x packing x threads x algorithm x lightmode x
 #                                 input feeding; gpu: storage x coopmat x subgroup x slm x lightmode x feeding)
+#   env=K=V;K=V                   environment for the probes, e.g. NCNN_FAKE_NO_BF16_CM=1 (patches/gpu_caps.patch)
+#   probe=vklife|llmdiff          mode=probe runs hunt/probes/<probe> with probeargs=<args ';' separated>
 #   mwargs=<args>                 extra mwround args, ';' separated (e.g. --tight;nan;--repeat;3)
 $ErrorActionPreference = 'Stop'
 function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { Write-Host "$($args[0]) failed ($LASTEXITCODE)"; exit $LASTEXITCODE } }
@@ -50,6 +52,7 @@ if ((Arg 'PAIRWISE' '0') -ne '0') {
     Write-Host "pairwise gpu configs: $gpu"
 }
 $mwextra = @((Arg 'MWARGS' '') -split ';' | Where-Object { $_ })
+foreach ($kv in @((Arg 'ENV' '') -split ';' | Where-Object { $_ })) { $k, $v = $kv -split '=', 2; [Environment]::SetEnvironmentVariable($k, $v); Write-Host "env $k=$v" }
 
 $profiles = [ordered]@{
     full     = ''
@@ -62,24 +65,26 @@ $profiles = [ordered]@{
 foreach ($p in $isa) { if (-not $profiles.Contains($p)) { throw "unknown isa profile '$p' (have: $($profiles.Keys -join ', '))" } }
 
 # ---------------------------------------------------------------- build
-$patched = @('src/cpu.cpp', 'src/allocator.h', 'src/allocator.cpp')
-git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp | Out-Host
+$patched = @('src/cpu.cpp', 'src/allocator.h', 'src/allocator.cpp', 'src/gpu.cpp')
+git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp src/gpu.cpp | Out-Host
 git -C $src apply --ignore-whitespace (Join-Path $hunt 'patches/cpu_mask.patch') | Out-Host
 if ($LASTEXITCODE) { Write-Host 'hunt/patches/cpu_mask.patch does not apply to this ref'; exit 1 }
 git -C $src apply --ignore-whitespace (Join-Path $hunt 'patches/poison_malloc.patch') | Out-Host
 if ($LASTEXITCODE) { Write-Host 'hunt/patches/poison_malloc.patch does not apply to this ref'; git -C $src checkout -- src/cpu.cpp; exit 1 }
+git -C $src apply --ignore-whitespace (Join-Path $hunt 'patches/gpu_caps.patch') | Out-Host
+if ($LASTEXITCODE) { Write-Host 'hunt/patches/gpu_caps.patch does not apply to this ref'; git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp; exit 1 }
 $fixPatch = $null
 if ($env:WB_ARG_PATCH64) {
     $fixPatch = Join-Path $out 'applied.patch'
     [IO.File]::WriteAllBytes($fixPatch, [Convert]::FromBase64String($env:WB_ARG_PATCH64))
     git -C $src apply --ignore-whitespace --numstat $fixPatch | ForEach-Object { $patched += ($_ -split "`t")[2] }
     git -C $src apply --ignore-whitespace $fixPatch | Out-Host
-    if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp; exit 1 }
+    if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp src/gpu.cpp; exit 1 }
     Write-Host "applied patch64 to: $($patched -join ' ')"
 }
 try {
     Run cmake -S $hunt -B $build -A x64 -DNCNN_VULKAN=ON -DHUNT_FUZZ=off
-    Run cmake --build $build --config Release --parallel $env:WB_JOBS --target layersweep mwround
+    Run cmake --build $build --config Release --parallel $env:WB_JOBS --target layersweep mwround vklife llmdiff
 } finally {
     foreach ($f in $patched) { git -C $src checkout -- $f | Out-Host }
 }
@@ -173,6 +178,31 @@ if ($mode -in 'sweep', 'all') {
         Add-Content $f "VALCHECK`t$proof"
         Remove-Item Env:VK_INSTANCE_LAYERS, Env:VK_ADD_LAYER_PATH, Env:VK_LAYER_SETTINGS_PATH, Env:VK_LOADER_DEBUG -ErrorAction SilentlyContinue
     }
+}
+if ($mode -eq 'probe') {
+    # whole-model probes: vklife (lifecycle / memory / storage modes) or llmdiff (LLM + kv cache);
+    # @bench expands to the fp32 benchmark models (random weights), @llm to benchmark/models/llm
+    $name = Arg 'PROBE' 'vklife'
+    $exe = Join-Path $build "Release/$name.exe"
+    $pa = @()
+    foreach ($t in @((Arg 'PROBEARGS' '') -split ';' | Where-Object { $_ })) {
+        if ($t -eq '@bench') { $pa += @(Get-ChildItem (Join-Path $src 'benchmark/models') -Filter *.param | Where-Object { $_.Name -notmatch 'int8|vgg16' } | ForEach-Object { $_.FullName }) }
+        elseif ($t -eq '@llm') { $pa += "dir=$(Join-Path $src 'benchmark/models/llm')" }
+        else { $pa += $t }
+    }
+    if ($validation -ne '0') { Enable-Validation $validation }
+    $file = Join-Path $raw "msvc-$name.txt"
+    $errf = Join-Path $raw "msvc-$name.err.txt"
+    Write-Host "$exe $($pa -join ' ')"
+    $p = Start-Process -FilePath $exe -ArgumentList ($pa | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -NoNewWindow -PassThru -RedirectStandardOutput $file -RedirectStandardError $errf
+    $null = $p.Handle
+    $rc = if ($p.WaitForExit($timeout * 1000)) { $p.ExitCode } else { $p.Kill(); 124 }
+    Add-Content $file "EXIT`t$name`trc=$rc"
+    if ($validation -ne '0') {
+        $active = @(Select-String -Path $errf -Pattern 'VK_LAYER_KHRONOS_validation' -SimpleMatch | Select-Object -First 1)
+        Add-Content $file "VALCHECK`t$(if ($active) { 'validation layer active' } else { 'validation layer NOT seen in the loader log' })"
+    }
+    $labels += "msvc-$name=$file"
 }
 if ($mode -in 'mwround', 'all') {
     $mwArgs = @('--keep', $raw) + $mwextra + ($only | ForEach-Object { @('--only', $_) }) + $specs

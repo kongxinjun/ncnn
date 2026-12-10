@@ -1,0 +1,16 @@
+diff --git a/src/gpu.cpp b/src/gpu.cpp
+index 4b5388fb..2173c494 100644
+--- a/src/gpu.cpp
++++ b/src/gpu.cpp
+@@ -1727,6 +1727,11 @@ void GpuInfoPrivate::query_extension_properties()
+         }
+     }
+ 
++    // test only (hunt): NCNN_FAKE_NO_BF16_CM=1 hides native bf16 cooperative matrices, like Turing,
++    // so the fp16 cooperative matrix emulation of bf16 gemm (#7304) runs on newer gpus
++    if (getenv("NCNN_FAKE_NO_BF16_CM") && atoi(getenv("NCNN_FAKE_NO_BF16_CM")))
++        support_bf16_cooperative_matrix = false;
++
+     // query supported cooperative matrix maintenance1 types and operations
+     queryCooperativeMatrixSubProperties2EXT.clear();
+     queryCooperativeMatrixSubProperties2EXTSubgroupSizes.clear();

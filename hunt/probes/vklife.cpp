@@ -11,7 +11,7 @@
 //
 // usage: vklife [options] model.param[:model.bin] ...
 //   (no .bin: weights come from a seeded random reader, enough for a structural / determinism test)
-//   --scenario reload,multi,threads,chain,mixed   (default all)
+//   --scenario reload,multi,threads,chain,xstorage   (default all but xstorage)
 //   --iters N          reload / multi iterations (default 200)
 //   --threads N        threads for the threads scenario (default 4), --per-thread M (default 20)
 //   --storage dev,host,disk,tier   weight storage modes (default dev,host,disk,tier)
@@ -543,6 +543,23 @@ static void scen_chain(const std::vector<Model>& models, const std::vector<std::
     for (size_t i = 0; i < nets.size(); i++) delete nets[i];
 }
 
+// the same model and options with every weight storage must give bit-identical outputs: host,
+// disk and tier weights go through the per-command temporary weight upload (resolve_weights),
+// dev weights are bound directly
+static void scen_xstorage(const Model& m, const std::vector<std::string>& storages, const std::string& cfg)
+{
+    std::vector<ncnn::Mat> base;
+    if (!golden(m, storages[0], cfg, base)) return;
+    for (size_t j = 1; j < storages.size(); j++)
+    {
+        std::vector<ncnn::Mat> out;
+        if (!golden(m, storages[j], cfg, out)) continue;
+        std::string msg;
+        long d = diff_bits(base, out, msg);
+        report(d ? "FAIL" : "OK", "xstorage", m, storages[j] + "_vs_" + storages[0], cfg, msg);
+    }
+}
+
 static bool prepare_model(const std::string& spec, Model& m)
 {
     size_t colon = spec.rfind(':');
@@ -643,6 +660,8 @@ int main(int argc, char** argv)
             for (size_t i = 0; i < models.size(); i++)
                 for (size_t j = 0; j < storages.size(); j++) scen_threads(models[i], storages[j], cfgs[c], nthreads, per);
         if (sc.find(",chain,") != std::string::npos) scen_chain(models, storages, cfgs[c]);
+        if (sc.find(",xstorage,") != std::string::npos)
+            for (size_t i = 0; i < models.size(); i++) scen_xstorage(models[i], storages, cfgs[c]);
     }
     mem_line("end", 0);
     printf("DONE\tfail=%d\n", g_fail);
