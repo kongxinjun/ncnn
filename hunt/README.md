@@ -198,11 +198,29 @@ On macOS the layer only loads through the loader: `NCNN_VULKAN_DRIVER=/opt/homeb
 
 ### D. model-level
 
+`probes/netdiff.cpp`: a whole model (real weights or seeded random ones) run on the cpu in fp32 as
+the reference with lightmode off, then under each config (`g32 g16p g16s g16sa gbf16 gbf16p
+c16sa cbf16`, `-p0 -shm0 -cm0 -sg0 -tN`); every blob is extracted and compared, the first blob in
+production order past the tolerance names the candidate layer (`FIRST`), `--repeat N` also
+reports bit differences between fresh Nets (`DET`). `g16p` / `gbf16p` are fp16 / bf16 packed
+without 16-bit storage, which is what Net runs on GPUs without 16-bit storage buffers.
+
 `probes/llmdiff.cpp` (moved from `legacy/winbench`, built by the superbuild): the benchmark LLM
 decoders with random weights, prefill + kv-cache decode, per layer and end to end vs naive; new
 configs `gbf16 gbf16-cm0 g32-light0 g16sa-light0 g16sa-sg0 g16sa-shm0 g32-shm0 c32-light0 c16sa`
 and `poison=`. Real CNNs go through `vklife` (bitwise determinism across storage modes) and
 `legacy/` realw.
+
+### test-only device patches
+
+`patches/gpu_caps.patch` (applied by `winbench/run.ps1`): `NCNN_FAKE_TYPE=0` makes an integrated
+GPU take the discrete-GPU paths (cpu-side fp16 cast on upload and download, device-only weight
+and dummy memory preference of #7381 / #7375); `NCNN_FAKE_NO_BF16_CM=1` hides native bf16
+cooperative matrices so the fp16 cooperative matrix emulation of bf16 Gemm (#7304) runs on GPUs
+that have them. `tools/resume.sh` gives local runs the same crash restarts as the win-bench
+runners. `specs/vkmisc.spec` sweeps the remaining single-op Vulkan layers (Normalize, Scale with a
+scale blob, Shrink, SELU, Erf, TanH, AbsVal, ReLU, Dropout, Quantize, Split, DeepCopy, scalar
+BinaryOp).
 
 ### E. combinations
 

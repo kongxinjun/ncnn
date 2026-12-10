@@ -20,7 +20,7 @@
 #                                 pairs of isa x storage x packing x threads x algorithm x lightmode x
 #                                 input feeding; gpu: storage x coopmat x subgroup x slm x lightmode x feeding)
 #   env=K=V;K=V                   environment for the probes, e.g. NCNN_FAKE_NO_BF16_CM=1 (patches/gpu_caps.patch)
-#   probe=vklife|llmdiff          mode=probe runs hunt/probes/<probe> with probeargs=<args ';' separated>
+#   probe=vklife|llmdiff|netdiff  mode=probe runs hunt/probes/<probe> with probeargs=<args ';' separated>
 #   mwargs=<args>                 extra mwround args, ';' separated (e.g. --tight;nan;--repeat;3)
 $ErrorActionPreference = 'Stop'
 function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { Write-Host "$($args[0]) failed ($LASTEXITCODE)"; exit $LASTEXITCODE } }
@@ -84,7 +84,7 @@ if ($env:WB_ARG_PATCH64) {
 }
 try {
     Run cmake -S $hunt -B $build -A x64 -DNCNN_VULKAN=ON -DHUNT_FUZZ=off
-    Run cmake --build $build --config Release --parallel $env:WB_JOBS --target layersweep mwround vklife llmdiff
+    Run cmake --build $build --config Release --parallel $env:WB_JOBS --target layersweep mwround vklife llmdiff netdiff
 } finally {
     foreach ($f in $patched) { git -C $src checkout -- $f | Out-Host }
 }

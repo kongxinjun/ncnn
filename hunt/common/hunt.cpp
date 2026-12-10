@@ -909,8 +909,9 @@ static int forward_cpu_layer(ncnn::Layer* op, const std::vector<ncnn::Mat>& in, 
     }
     if (op->support_inplace)
     {
+        // in-place layers with several bottoms (Scale with a scale blob) write all of them
+        out.resize(std::max(in.size(), out.size()));
         for (size_t i = 0; i < in.size(); i++) out[i] = in[i].clone();
-        out.resize(in.size());
         int ret = op->forward_inplace(out, opt);
         out.resize(ntop);
         return ret;
