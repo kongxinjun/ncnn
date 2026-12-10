@@ -245,3 +245,29 @@ input = $w,$h,$d,$cin : -1.2,1.2
 grid = k=1,2,3 s=1,2 dil=1,2 p=0,1 bias=0,1 act=0,1 cin=1,3,4,8,16,17 cout=1,3,4,8,16,33 w=1,3,5,8,13 h=1,3,6 d=1,3,4,7
 when = $w + 2*$p >= ($k-1)*$dil+1 && $h + 2*$p >= ($k-1)*$dil+1 && $d + 2*$p >= ($k-1)*$dil+1
 sample = 1500
+
+[priorbox]
+# SSD / mmdetection prior boxes; outputs depend only on shapes and params, so any poison
+# difference is an unwritten output element
+type = PriorBox
+param = a0=$mn a1=$mx a2=$ar 3=0.1 4=0.1 5=0.2 6=0.2 7=$flip 8=$clip 9=-233 10=-233 13=$off
+input = $w,$h,$c : -1,1
+input = $iw,$ih,3 : -1,1
+grid = mn=30,60 mx=105,150 ar=2,3 flip=0,1 clip=0,1 off=0,0.5 w=1,2,3,5,10,19 h=1,2,3,5,10,19 c=1,4 iw=300,320 ih=300,320
+sample = 600
+
+[priorbox-nomax]
+type = PriorBox
+param = a0=$mn a2=$ar 3=0.1 4=0.1 5=0.2 6=0.2 7=$flip 8=$clip 9=-233 10=-233 13=$off
+input = $w,$h,$c : -1,1
+input = 300,300,3 : -1,1
+grid = mn=30,60 ar=2,3 flip=0,1 clip=0,1 off=0,0.5 w=1,2,3,5,10,19 h=1,2,3,5,10,19 c=1,4
+sample = 400
+
+[priorbox-multi]
+type = PriorBox
+param = a0=$mn,$mn2 a1=$mx,$mx2 a2=2,3 3=0.1 4=0.1 5=0.2 6=0.2 7=$flip 8=0 9=-233 10=-233
+input = $w,$h,4 : -1,1
+input = 300,300,3 : -1,1
+grid = mn=30,60 mn2=45,90 mx=105,150 mx2=150,195 flip=0,1 w=1,3,5,10,19 h=1,3,5,10,19
+sample = 300

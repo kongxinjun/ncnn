@@ -134,6 +134,7 @@ struct Cfg
 };
 
 static int g_device = -1;
+static const std::vector<std::string>* g_names = 0; // output names for diff messages (single model runs)
 static int g_poison = 0;
 
 static void setup_net(ncnn::Net& net, const std::string& storage, const std::string& cfg)
@@ -230,10 +231,26 @@ static long diff_bits(const std::vector<ncnn::Mat>& a, const std::vector<ncnn::M
     }
     long nd = 0;
     double maxabs = 0;
+    int first_out = -1;
+    long first_word = -1;
+    float first_a = 0, first_b = 0;
+    std::string per;
     for (size_t i = 0; i < a.size(); i++)
     {
+        const long nd_before = nd;
         const ncnn::Mat& x = a[i];
         const ncnn::Mat& y = b[i];
+        struct PerOut
+        {
+            std::string& s;
+            const long& now;
+            long before;
+            size_t i;
+            ~PerOut()
+            {
+                if (now != before && g_names && i < g_names->size()) s += " " + (*g_names)[i] + ":" + std::to_string(now - before);
+            }
+        } per_out = {per, nd, nd_before, i};
         if (x.dims != y.dims || x.w != y.w || x.h != y.h || x.d != y.d || x.c != y.c || x.elemsize != y.elemsize || x.elempack != y.elempack)
         {
             msg = "shape " + hunt::mat_shape_str(x) + " vs " + hunt::mat_shape_str(y);
@@ -248,14 +265,24 @@ static long diff_bits(const std::vector<ncnn::Mat>& a, const std::vector<ncnn::M
             for (size_t k = 0; k + 4 <= n; k += 4)
             {
                 if (memcmp(px + k, py + k, 4) == 0) continue;
+                if (first_out < 0)
+                {
+                    first_out = (int)i;
+                    first_word = (long)(q * x.cstep * x.elemsize + k) / 4;
+                    first_a = *(const float*)(px + k);
+                    first_b = *(const float*)(py + k);
+                }
                 nd++;
                 if (x.elemsize / x.elempack == 4) maxabs = std::max(maxabs, (double)fabs(*(const float*)(px + k) - *(const float*)(py + k)));
             }
         }
     }
-    char buf[128];
-    snprintf(buf, sizeof(buf), "words=%ld maxabs=%.3g", nd, maxabs);
-    msg = buf;
+    char buf[256];
+    char buf2[200] = "";
+    if (first_out >= 0) snprintf(buf2, sizeof(buf2), " out=%d word=%ld %.9g/%.9g", first_out, first_word, first_a, first_b);
+    if (first_out >= 0 && g_names && first_out < (int)g_names->size()) snprintf(buf2 + strlen(buf2), sizeof(buf2) - strlen(buf2), " blob=%s", (*g_names)[first_out].c_str());
+    snprintf(buf, sizeof(buf), "words=%ld maxabs=%.3g%s", nd, maxabs, buf2);
+    msg = buf + (per.empty() ? std::string() : " per" + per);
     return nd;
 }
 
@@ -575,6 +602,25 @@ static bool prepare_model(const std::string& spec, Model& m)
     if (net.load_param(m.param.c_str()) != 0) return false;
     for (size_t i = 0; i < net.input_names().size(); i++) m.in_names.push_back(net.input_names()[i]);
     for (size_t i = 0; i < net.output_names().size(); i++) m.out_names.push_back(net.output_names()[i]);
+    static int model_index = 0;
+    if (getenv("HUNT_OUTS") && model_index == 0)
+    {
+        // explicit comma separated output blob list for the first model
+        m.out_names = hunt::split(getenv("HUNT_OUTS"), ',');
+    }
+    model_index++;
+    if (getenv("HUNT_ALL_BLOBS"))
+    {
+        // every blob in production order, so the first differing one names the layer
+        m.out_names.clear();
+        for (size_t i = 0; i < net.blobs().size(); i++)
+        {
+            const char* n = net.blobs()[i].name.c_str();
+            bool is_input = false;
+            for (size_t k = 0; k < m.in_names.size(); k++) is_input = is_input || m.in_names[k] == n;
+            if (!is_input) m.out_names.push_back(n);
+        }
+    }
     // input shapes from the Input layers, 224x224x3 when unspecified
     unsigned int s = 12345;
     for (size_t i = 0; i < m.in_names.size(); i++)
@@ -646,6 +692,7 @@ int main(int argc, char** argv)
         }
         models.push_back(m);
     }
+    if (models.size() == 1 || getenv("HUNT_ALL_BLOBS") || getenv("HUNT_OUTS")) g_names = &models.front().out_names;
     std::vector<std::string> storages = hunt::split(storages_s, ',');
     std::vector<std::string> cfgs = hunt::split(cfgs_s, ',');
     std::string sc = "," + scen + ",";

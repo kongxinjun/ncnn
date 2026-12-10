@@ -98,3 +98,8 @@ endif()
 # lightmode, subgroup / shader local memory configs and poison)
 add_executable(llmdiff probes/llmdiff.cpp)
 target_link_libraries(llmdiff PRIVATE hunt)
+
+if(NCNN_STRING)
+    add_executable(netdiff probes/netdiff.cpp)
+    target_link_libraries(netdiff PRIVATE hunt)
+endif()

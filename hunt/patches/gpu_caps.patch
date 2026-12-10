@@ -1,8 +1,18 @@
 diff --git a/src/gpu.cpp b/src/gpu.cpp
-index 4b5388fb..2173c494 100644
+index 4b5388fb..7f8a113f 100644
 --- a/src/gpu.cpp
 +++ b/src/gpu.cpp
-@@ -1727,6 +1727,11 @@ void GpuInfoPrivate::query_extension_properties()
+@@ -508,6 +508,9 @@ void GpuInfoPrivate::query_properties()
+             type = 2;
+         if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+             type = 3;
++        // test only (hunt): NCNN_FAKE_TYPE=0 makes an integrated gpu take the discrete gpu paths
++        // (cpu-side fp16 cast on upload, device-only weight and dummy memory preference)
++        if (getenv("NCNN_FAKE_TYPE")) type = atoi(getenv("NCNN_FAKE_TYPE"));
+     }
+ 
+     // mali
+@@ -1727,6 +1730,11 @@ void GpuInfoPrivate::query_extension_properties()
          }
      }
  
