@@ -49,7 +49,7 @@ $extra = @((Arg 'EXTRA' '') -split ';' | Where-Object { $_ })
 $pairCpu = @{}
 if ((Arg 'PAIRWISE' '0') -ne '0') {
     foreach ($line in (& python (Join-Path $hunt 'tools/pairwise.py') cpu --isa ($isa -join ','))) { $kv = $line -split "`t"; $pairCpu[$kv[0]] = $kv[1] }
-    $gpu = ((& python (Join-Path $hunt 'tools/pairwise.py') gpu) -split "`t")[1]
+    if ($gpu -ne 'none') { $gpu = ((& python (Join-Path $hunt 'tools/pairwise.py') gpu) -split "`t")[1] }
     Write-Host "pairwise gpu configs: $gpu"
 }
 $mwextra = @((Arg 'MWARGS' '') -split ';' | Where-Object { $_ })
