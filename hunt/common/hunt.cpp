@@ -1307,6 +1307,16 @@ int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int 
             ret = op->forward(a_gpu, d_gpu, cmd, opt);
         if (ret == 0)
         {
+            // with fp16 / bf16 packed or storage every vulkan blob of a float layer is 16-bit;
+            // a 32-bit top is read as 16-bit by the next layer (PriorBox, round 11)
+            if (opt.use_fp16_packed || opt.use_fp16_storage || opt.use_bf16_packed || opt.use_bf16_storage)
+                for (size_t i = 0; i < d_gpu.size(); i++)
+                    if (d_gpu[i].elembits() == 32 && type != "Cast" && type != "Dequantize" && type != "Requantize")
+                    {
+                        char buf[96];
+                        snprintf(buf, sizeof(buf), "ELEM\ttop %d is %d-bit (elemsize %d elempack %d)", (int)i, d_gpu[i].elembits(), (int)d_gpu[i].elemsize, d_gpu[i].elempack);
+                        err += err.empty() ? buf : std::string(" ") + buf;
+                    }
             for (size_t i = 0; i < d_gpu.size(); i++) cmd.record_download(d_gpu[i], out[i], opt);
             ret = cmd.submit_and_wait();
         }

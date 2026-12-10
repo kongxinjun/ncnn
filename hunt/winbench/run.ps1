@@ -19,6 +19,7 @@
 #   pairwise=1                    cpu configs per isa and gpu configs from tools/pairwise.py (all
 #                                 pairs of isa x storage x packing x threads x algorithm x lightmode x
 #                                 input feeding; gpu: storage x coopmat x subgroup x slm x lightmode x feeding)
+#   mode=ctest tests=a,b          build and run these ncnn tests with only patch64 applied
 #   env=K=V;K=V                   environment for the probes, e.g. NCNN_FAKE_NO_BF16_CM=1 (patches/gpu_caps.patch)
 #   probe=vklife|llmdiff|netdiff  mode=probe runs hunt/probes/<probe> with probeargs=<args ';' separated>
 #   mwargs=<args>                 extra mwround args, ';' separated (e.g. --tight;nan;--repeat;3)
@@ -63,6 +64,45 @@ $profiles = [ordered]@{
     sse2     = 'avx'
 }
 foreach ($p in $isa) { if (-not $profiles.Contains($p)) { throw "unknown isa profile '$p' (have: $($profiles.Keys -join ', '))" } }
+
+# ---------------------------------------------------------------- ctest
+# mode=ctest tests=test_priorbox,test_interp: build those ncnn tests (MSVC + Vulkan) with only
+# patch64 applied (no hunt patches) and run them; a run without patch64 is the master baseline
+if ($mode -eq 'ctest') {
+    $tests = @((Arg 'TESTS' 'test_priorbox') -split ',' | Where-Object { $_ })
+    $cbuild = Join-Path $src 'build-wb/hunt-ctest'
+    $touched = @()
+    if ($env:WB_ARG_PATCH64) {
+        $fp = Join-Path $out 'applied.patch'
+        [IO.File]::WriteAllBytes($fp, [Convert]::FromBase64String($env:WB_ARG_PATCH64))
+        git -C $src apply --ignore-whitespace --numstat $fp | ForEach-Object { $touched += ($_ -split "`t")[2] }
+        git -C $src apply --ignore-whitespace $fp | Out-Host
+        if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; exit 1 }
+        Write-Host "applied patch64 to: $($touched -join ' ')"
+    }
+    $lines = @()
+    try {
+        Run cmake -S $src -B $cbuild -A x64 -DNCNN_VULKAN=ON -DNCNN_BUILD_TESTS=ON -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF
+        Run cmake --build $cbuild --config Release --parallel $env:WB_JOBS --target @tests
+        foreach ($t in $tests) {
+            $exe = Join-Path $cbuild "tests/Release/$t.exe"
+            $log = Join-Path $raw "$t.txt"
+            $p = Start-Process -FilePath $exe -WorkingDirectory (Join-Path $cbuild 'tests') -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError (Join-Path $raw "$t.err.txt")
+            $null = $p.Handle
+            $rc = if ($p.WaitForExit($timeout * 1000)) { $p.ExitCode } else { $p.Kill(); 124 }
+            $tag = if ($rc -eq 0) { 'ok' } else { 'FAIL' }
+            $lines += "$tag`tctest`t$t`trc=$rc"
+            Write-Host "$t rc=$rc"
+            Get-Content (Join-Path $raw "$t.err.txt") -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }
+        }
+    } finally {
+        foreach ($f in $touched) { git -C $src checkout -- $f | Out-Host }
+    }
+    $f = Join-Path $raw 'msvc-ctest.txt'
+    ($lines + @("DONE`tctest")) | Set-Content $f
+    Run python (Join-Path $hunt 'tools/report.py') (Join-Path $out 'summary.md') (Join-Path $out 'hunt.xml') (Join-Path $hunt 'known.txt') "msvc-ctest=$f"
+    exit 0
+}
 
 # ---------------------------------------------------------------- build
 $patched = @('src/cpu.cpp', 'src/allocator.h', 'src/allocator.cpp', 'src/gpu.cpp')

@@ -375,6 +375,14 @@ int main(int argc, char** argv)
             else
                 ret = 233;
 #endif
+            if (ret == 0 && msg.compare(0, 4, "ELEM") == 0)
+            {
+                // 32-bit vulkan top under fp16 / bf16 packed or storage
+                summary[cfg.name + "/elem"].fail++;
+                total_fail++;
+                printf("ELEM\t%s\t%s\t%s\n", cfg.name.c_str(), c.id.c_str(), msg.c_str() + 5);
+                fflush(stdout);
+            }
             // poison: same case and config under the other patterns, must be bit identical
             for (size_t pi = 1; ret == 0 && pi < poisons.size(); pi++)
             {
