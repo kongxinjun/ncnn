@@ -1,0 +1,104 @@
+--- tests/testutil.cpp	2026-11-17 00:12:20
++++ build-scratch/src-ws/tests/testutil.cpp	2026-11-17 00:19:50
+@@ -18,6 +18,21 @@
+ #include "command.h"
+ #include "gpu.h"
+ #include "pipelinecache.h"
++
++static int ws_mode()
++{
++    const char* e = getenv("TEST_WS");
++    if (!e) return 0;
++    if (strcmp(e, "host") == 0) return 1;
++    if (strcmp(e, "disk") == 0) return 2;
++    if (strcmp(e, "tiered") == 0) return 3;
++    return 0;
++}
++static size_t ws_env_size(const char* name, size_t def)
++{
++    const char* e = getenv(name);
++    return e ? (size_t)strtoull(e, 0, 10) : def;
++}
+ #endif // NCNN_VULKAN
+ 
+ static struct prng_rand_t g_prng_rand_state;
+@@ -707,7 +722,7 @@
+     opt.use_packing_layout = false;
+     opt.use_fp16_packed = false;
+     opt.use_fp16_storage = false;
+-    opt.use_fp16_arithmetic = false;
++    if (!getenv("TEST_GPU_FP16A")) opt.use_fp16_arithmetic = false;
+     opt.use_bf16_packed = false;
+     opt.use_bf16_storage = false;
+     opt.use_vulkan_compute = false;
+@@ -958,7 +973,7 @@
+     if (!vkdev->info.support_subgroup_ops()) opt.use_subgroup_ops = false;
+ 
+     // FIXME fp16a may produce large error
+-    opt.use_fp16_arithmetic = false;
++    if (!getenv("TEST_GPU_FP16A")) opt.use_fp16_arithmetic = false;
+ 
+     // skip test for missed gpu capability
+     if ((_opt.use_fp16_storage && !opt.use_fp16_storage)
+@@ -1061,10 +1076,11 @@
+ 
+     op->load_model(mb);
+ 
+-    ncnn::VkWeightAllocator g_weight_vkallocator(vkdev);
++    ncnn::VkWeightAllocator g_weight_vkallocator(vkdev, ws_mode() == 1);
+     ncnn::VkWeightStagingAllocator g_weight_staging_vkallocator(vkdev);
+ 
+-    g_weight_vkallocator.set_weights_in_disk(opt.use_weights_in_disk);
++    g_weight_vkallocator.set_weights_in_disk(opt.use_weights_in_disk || ws_mode() >= 2);
++    if (ws_mode() == 3) g_weight_vkallocator.set_weight_memory_limit(ws_env_size("TEST_WS_DEV", 1024), ws_env_size("TEST_WS_HOST", 2048));
+ 
+     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
+     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
+@@ -1253,6 +1269,7 @@
+ int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const std::vector<ncnn::Mat>& a, int top_blob_count, const std::vector<ncnn::Mat>& top_shapes, float epsilon, int flag)
+ {
+ #if NCNN_VULKAN
++    if (getenv("TEST_GPU_ALL")) flag &= ~TEST_LAYER_DISABLE_GPU_TESTING;
+     if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
+         return 0;
+ #else
+@@ -1352,7 +1369,7 @@
+     opt.use_packing_layout = false;
+     opt.use_fp16_packed = false;
+     opt.use_fp16_storage = false;
+-    opt.use_fp16_arithmetic = false;
++    if (!getenv("TEST_GPU_FP16A")) opt.use_fp16_arithmetic = false;
+     opt.use_bf16_packed = false;
+     opt.use_bf16_storage = false;
+     opt.use_vulkan_compute = false;
+@@ -1568,7 +1585,7 @@
+     if (!vkdev->info.support_subgroup_ops()) opt.use_subgroup_ops = false;
+ 
+     // FIXME fp16a may produce large error
+-    opt.use_fp16_arithmetic = false;
++    if (!getenv("TEST_GPU_FP16A")) opt.use_fp16_arithmetic = false;
+ 
+     // skip test for missed gpu capability
+     if ((_opt.use_fp16_storage && !opt.use_fp16_storage)
+@@ -1664,10 +1681,11 @@
+ 
+     op->load_model(mb);
+ 
+-    ncnn::VkWeightAllocator g_weight_vkallocator(vkdev);
++    ncnn::VkWeightAllocator g_weight_vkallocator(vkdev, ws_mode() == 1);
+     ncnn::VkWeightStagingAllocator g_weight_staging_vkallocator(vkdev);
+ 
+-    g_weight_vkallocator.set_weights_in_disk(opt.use_weights_in_disk);
++    g_weight_vkallocator.set_weights_in_disk(opt.use_weights_in_disk || ws_mode() >= 2);
++    if (ws_mode() == 3) g_weight_vkallocator.set_weight_memory_limit(ws_env_size("TEST_WS_DEV", 1024), ws_env_size("TEST_WS_HOST", 2048));
+ 
+     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
+     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
+@@ -1842,6 +1860,7 @@
+ int test_layer(int typeindex, const ncnn::ParamDict& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Option& _opt, const ncnn::Mat& a, const ncnn::Mat& top_shape, float epsilon, int flag)
+ {
+ #if NCNN_VULKAN
++    if (getenv("TEST_GPU_ALL")) flag &= ~TEST_LAYER_DISABLE_GPU_TESTING;
+     if ((flag & TEST_LAYER_DISABLE_CPU_TESTING) && (flag & TEST_LAYER_DISABLE_GPU_TESTING))
+         return 0;
+ #else
