@@ -15,6 +15,10 @@
 //   --dump <file>               append a sampled signature of every output to a text dump (tools/xdiff.py)
 //   --dump-cfg c32,...          only dump these configs (default: all), the naive reference always
 //   --tol-scale X               multiply all tolerances
+//   --poison nan,rand           run every config once per poison pattern (cpu fastMalloc hook +
+//                               non-pooling blob/workspace allocator, fresh filled vulkan blob /
+//                               workspace / staging buffers); outputs must be bit identical, a
+//                               mismatch prints PFAIL with the count and first differing index
 //   --list                      print cases and exit
 //
 // output: one line per (case, config), tab separated:
@@ -23,6 +27,7 @@
 // attributed to the last CASE line.
 
 #include "hunt.h"
+#include "poison.h"
 
 #include "cpu.h"
 #include "layer_type.h"
@@ -118,6 +123,7 @@ int main(int argc, char** argv)
     std::string dump_cfgs;
     double tol_scale = 1.0;
     bool list = false;
+    std::vector<int> poisons;
 
     for (int i = 1; i < argc; i++)
     {
@@ -133,6 +139,20 @@ int main(int argc, char** argv)
         else if (a == "--dump-cfg" && i + 1 < argc) dump_cfgs = "," + std::string(argv[++i]) + ",";
         else if (a == "--tol-scale" && i + 1 < argc) tol_scale = atof(argv[++i]);
         else if (a == "--list") list = true;
+        else if (a == "--poison" && i + 1 < argc)
+        {
+            std::vector<std::string> ps = hunt::split(argv[++i], ',');
+            for (size_t k = 0; k < ps.size(); k++)
+            {
+                int m = hunt::poison_from_name(ps[k]);
+                if (m <= 0)
+                {
+                    fprintf(stderr, "unknown poison %s\n", ps[k].c_str());
+                    return 2;
+                }
+                poisons.push_back(m);
+            }
+        }
         else if (a.size() > 2 && a[0] == '-' && a[1] == '-')
         {
             fprintf(stderr, "unknown option %s\n", a.c_str());
@@ -169,6 +189,12 @@ int main(int argc, char** argv)
     }
 
     print_cpu_info();
+    if (!poisons.empty())
+    {
+        std::string names;
+        for (size_t i = 0; i < poisons.size(); i++) names += std::string(i ? "," : "") + hunt::poison_name(poisons[i]);
+        printf("POISON\t%s\tfastmalloc_hook=%d\n", names.c_str(), hunt::poison_hook_available() ? 1 : 0);
+    }
     int gpu_device = -1;
 #if NCNN_VULKAN
     if (gpu_list != "none" && gpu_want != "none")
@@ -339,6 +365,7 @@ int main(int argc, char** argv)
             int ret;
             printf("RUN\t%s\t%s\n", cfg.name.c_str(), c.id.c_str());
             fflush(stdout);
+            if (!poisons.empty()) hunt::set_poison(poisons[0]);
             if (!cfg.gpu)
                 ret = hunt::run_cpu(spec.type, d, cfg, out, impl, msg);
 #if NCNN_VULKAN
@@ -348,6 +375,83 @@ int main(int argc, char** argv)
             else
                 ret = 233;
 #endif
+            // poison: same case and config under the other patterns, must be bit identical
+            for (size_t pi = 1; ret == 0 && pi < poisons.size(); pi++)
+            {
+                std::vector<ncnn::Mat> out2;
+                std::string impl2, msg2;
+                hunt::set_poison(poisons[pi]);
+                int ret2;
+                if (!cfg.gpu)
+                    ret2 = hunt::run_cpu(spec.type, d, cfg, out2, impl2, msg2);
+#if NCNN_VULKAN
+                else
+                    ret2 = hunt::run_gpu(spec.type, d, cfg, gpu_device, out2, msg2);
+#else
+                else
+                    ret2 = 233;
+#endif
+                hunt::set_poison(hunt::POISON_OFF);
+                long ndiff = 0, first = -1, nf1 = 0, nf2 = 0, total = 0;
+                double v1 = 0, v2 = 0;
+                bool same_shape = ret2 == 0 && out2.size() == out.size();
+                for (size_t t = 0; same_shape && t < out.size(); t++)
+                {
+                    const ncnn::Mat& x = out[t];
+                    const ncnn::Mat& y = out2[t];
+                    if (x.dims != y.dims || x.w != y.w || x.h != y.h || x.d != y.d || x.c != y.c || x.elemsize != y.elemsize)
+                    {
+                        same_shape = false;
+                        break;
+                    }
+                    const int n = x.w * x.h * x.d;
+                    for (int q = 0; q < x.c; q++)
+                    {
+                        const unsigned char* px = (const unsigned char*)x.channel(q).data;
+                        const unsigned char* py = (const unsigned char*)y.channel(q).data;
+                        for (int k = 0; k < n; k++, total++)
+                        {
+                            const size_t es = x.elemsize;
+                            if (es == 4)
+                            {
+                                float a = ((const float*)px)[k], b = ((const float*)py)[k];
+                                if (a != a || fabs(a) == INFINITY) nf1++;
+                                if (b != b || fabs(b) == INFINITY) nf2++;
+                            }
+                            if (memcmp(px + k * es, py + k * es, es) != 0)
+                            {
+                                if (first < 0)
+                                {
+                                    first = total;
+                                    if (es == 4)
+                                    {
+                                        v1 = ((const float*)px)[k];
+                                        v2 = ((const float*)py)[k];
+                                    }
+                                    else if (es == 1)
+                                    {
+                                        v1 = ((const signed char*)px)[k];
+                                        v2 = ((const signed char*)py)[k];
+                                    }
+                                }
+                                ndiff++;
+                            }
+                        }
+                    }
+                }
+                CfgSummary& psm = summary[cfg.name + "/poison"];
+                if (!same_shape || ndiff)
+                {
+                    psm.fail++;
+                    total_fail++;
+                    printf("PFAIL\t%s\t%s\tpoison=%s/%s\tdiff=%ld/%ld\tfirst=%ld\tv=%.6g/%.6g\tnonfin=%ld/%ld%s\n", cfg.name.c_str(), c.id.c_str(), hunt::poison_name(poisons[0]),
+                           hunt::poison_name(poisons[pi]), ndiff, total, first, v1, v2, nf1, nf2, same_shape ? "" : (ret2 ? "\tsecond run failed" : "\tshape differs"));
+                    fflush(stdout);
+                }
+                else
+                    psm.ok++;
+            }
+            hunt::set_poison(hunt::POISON_OFF);
             CfgSummary& sm = summary[cfg.name];
             if (ret == 233)
             {

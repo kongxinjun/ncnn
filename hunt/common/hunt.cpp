@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "hunt.h"
+#include "poison.h"
 
 #include "cpu.h"
 #include "datareader.h"
@@ -1014,6 +1015,12 @@ int run_cpu(const std::string& type, const LayerData& d, const Config& cfg, std:
     ncnn::Option opt = cfg.opt;
     opt.use_vulkan_compute = false;
     opt.num_threads = cfg.threads;
+    static PoisonAllocator poison_allocator;
+    if (get_poison() != POISON_OFF)
+    {
+        opt.blob_allocator = &poison_allocator;
+        opt.workspace_allocator = &poison_allocator;
+    }
 
     op->load_param(d.pd);
     ncnn::ModelBinFromMatArray mb(d.weights.data());
@@ -1205,6 +1212,18 @@ int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int 
     opt.blob_vkallocator = blob_vkallocator;
     opt.workspace_vkallocator = blob_vkallocator;
     opt.staging_vkallocator = staging_vkallocator;
+    // poison: fresh filled buffers for blobs, workspace and staging (weights stay on the real
+    // weight allocator; their host side padding is poisoned by the fastMalloc hook)
+    PoisonVkAllocator* poison_blob = 0;
+    PoisonVkAllocator* poison_staging = 0;
+    if (get_poison() != POISON_OFF)
+    {
+        poison_blob = new PoisonVkAllocator(vkdev, false);
+        poison_staging = new PoisonVkAllocator(vkdev, true);
+        opt.blob_vkallocator = poison_blob;
+        opt.workspace_vkallocator = poison_blob;
+        opt.staging_vkallocator = poison_staging;
+    }
 
     int ret = op->create_pipeline(opt);
     if (ret != 0 || !op->support_vulkan)
@@ -1213,6 +1232,8 @@ int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int 
         delete op;
         vkdev->reclaim_blob_allocator(blob_vkallocator);
         vkdev->reclaim_staging_allocator(staging_vkallocator);
+        delete poison_blob;
+        delete poison_staging;
         if (ret != 0)
         {
             err = "create_pipeline failed";
@@ -1288,6 +1309,8 @@ int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int 
     delete op;
     vkdev->reclaim_blob_allocator(blob_vkallocator);
     vkdev->reclaim_staging_allocator(staging_vkallocator);
+    delete poison_blob;
+    delete poison_staging;
     weight_vkallocator.clear();
     weight_staging_vkallocator.clear();
 

@@ -10,6 +10,9 @@
 #   fuzz_runs=N (default 200000)  fuzz_forward=0|1  fuzz_format=text|bin
 #   cc=gcc|clang                  compiler (clang + mode=fuzz builds a libFuzzer target)
 #   patch64=<base64 git diff>     applied to the source before building
+#   poison=nan,rand               layersweep --poison (patches/poison_malloc.patch is always applied)
+#   extra=<args>                  extra layersweep args, ';' separated
+#   mwargs=<args>                 extra mwround args, ';' separated
 set -euo pipefail
 
 src="$WB_SRC"
@@ -41,9 +44,10 @@ declare -A profiles=(
 )
 
 # ---------------------------------------------------------------- build
-patched=(src/cpu.cpp)
-git -C "$src" checkout -- src/cpu.cpp
+patched=(src/cpu.cpp src/allocator.h src/allocator.cpp)
+git -C "$src" checkout -- "${patched[@]}"
 git -C "$src" apply --ignore-whitespace "$hunt/patches/cpu_mask.patch"
+git -C "$src" apply --ignore-whitespace "$hunt/patches/poison_malloc.patch"
 if [ -n "${WB_ARG_PATCH64:-}" ]; then
   echo "$WB_ARG_PATCH64" | base64 -d > "$out/applied.patch"
   while read -r _ _ f; do patched+=("$f"); done < <(git -C "$src" apply --numstat "$out/applied.patch")
@@ -101,12 +105,16 @@ labels=()
 if [ "$mode" = sweep ] || [ "$mode" = all ]; then
   for p in "${isa[@]}"; do
     a=(--cpu "$cpu" --gpu none --seed "$seed")
+    [ -n "${WB_ARG_POISON:-}" ] && a+=(--poison "$WB_ARG_POISON")
+    if [ -n "${WB_ARG_EXTRA:-}" ]; then IFS=';' read -r -a ex <<< "$WB_ARG_EXTRA"; a+=("${ex[@]}"); fi
     [ -n "$dump" ] && a+=(--dump "$raw/dump-$tag-$p.txt" --dump-cfg "$dump")
     run_sweep "$tag-$p" "$build/layersweep" "${profiles[$p]}" "${a[@]}" "${only[@]}" "${specs[@]}"
   done
 fi
 if [ "$mode" = mwround ] || [ "$mode" = all ]; then
-  run_sweep "$tag-mwround" "$build/mwround" '' --keep "$raw" "${only[@]}" "${specs[@]}"
+  mw=()
+  if [ -n "${WB_ARG_MWARGS:-}" ]; then IFS=';' read -r -a mw <<< "$WB_ARG_MWARGS"; fi
+  run_sweep "$tag-mwround" "$build/mwround" '' --keep "$raw" "${mw[@]}" "${only[@]}" "${specs[@]}"
 fi
 if [ "$mode" = fuzz ] || [ "$mode" = all ]; then
   corpus="$out/corpus"

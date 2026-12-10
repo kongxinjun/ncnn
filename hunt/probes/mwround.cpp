@@ -7,11 +7,18 @@
 // again. Any difference in the outputs (or a load failure) means the writer lost or changed a
 // parameter or a weight. Cpu only, fp32, so both runs take exactly the same code path.
 //
-// usage: mwround [--only substr] [--keep dir] [--emit-corpus dir] spec...
+// usage: mwround [--only substr] [--keep dir] [--emit-corpus dir] [--poison nan] [--repeat N] spec...
+// Round 11: on a mismatch both outputs are also compared with the naive layer (nerr_a for the
+// model loaded from memory, nerr_b for the saved one) and the original model is run again in a
+// fresh Net (nerr_a2), so a failure says which side is wrong and whether it is the writer at all.
+// --poison fills fresh cpu memory and uses a non-pooling blob allocator (see common/poison.h);
+// --tight <pattern> puts the in-memory model right before poison bytes (zero-copy over-reads);
+// --repeat runs every case N times (lead 6: failures moved between cases from run to run).
 // --emit-corpus also writes every one-layer model as "<param text>\0<bin>" seeds for fuzz_net
 // output: ok|FAIL <case> diff= msg= ; SUMMARY line at the end
 
 #include "hunt.h"
+#include "poison.h"
 
 #include "datareader.h"
 #include "net.h"
@@ -94,6 +101,7 @@ int main(int argc, char** argv)
     std::vector<std::string> files;
     std::string keep, corpus;
     int start = 0;
+    int poison = 0, repeat = 1, tight = 0;
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -102,6 +110,9 @@ int main(int argc, char** argv)
         else if (a == "--emit-corpus" && i + 1 < argc) corpus = argv[++i];
         else if (a == "--start" && i + 1 < argc) start = atoi(argv[++i]);
         else if (a == "--seed" && i + 1 < argc) ++i;
+        else if (a == "--poison" && i + 1 < argc) poison = hunt::poison_from_name(argv[++i]);
+        else if (a == "--repeat" && i + 1 < argc) repeat = atoi(argv[++i]);
+        else if (a == "--tight" && i + 1 < argc) tight = hunt::poison_from_name(argv[++i]);
         else
             files.push_back(a);
     }
@@ -115,8 +126,11 @@ int main(int argc, char** argv)
     std::string tmpdir = keep.empty() ? "." : keep;
     int nfail = 0, nok = 0, nerr = 0;
     std::string last_type;
-    for (size_t ci = start; ci < cases.size(); ci++)
+    if (poison > 0) printf("POISON\t%s\tfastmalloc_hook=%d\n", hunt::poison_name(poison), hunt::poison_hook_available() ? 1 : 0);
+    hunt::PoisonAllocator poison_allocator;
+    for (size_t cr = (size_t)start * repeat; cr < cases.size() * repeat; cr++)
     {
+        const size_t ci = cr / repeat;
         const hunt::Case& c = cases[ci];
         bool sel = only.empty();
         for (size_t j = 0; j < only.size(); j++) sel = sel || c.id.find(only[j]) != std::string::npos;
@@ -134,6 +148,20 @@ int main(int argc, char** argv)
         }
         const std::string param = build_param(c, (int)d.inputs.size());
         const std::vector<unsigned char> bin = build_bin(d);
+        // --tight: the in-memory model sits in a buffer that ends right after the weights and is
+        // followed by 4 KB of poison, like a model embedded with ncnn2mem; zero-copy weights
+        // read past their end see the poison instead of whatever the heap had there
+        std::vector<unsigned char> tight_buf;
+        const unsigned char* membin = bin.empty() ? (const unsigned char*)"" : &bin[0];
+        if (tight)
+        {
+            tight_buf.resize(bin.size() + 4096 + 16);
+            unsigned char* p = &tight_buf[0];
+            p += (16 - ((size_t)p & 15)) & 15;
+            if (!bin.empty()) memcpy(p, &bin[0], bin.size());
+            hunt::poison_fill(p + bin.size(), 4096, tight);
+            membin = p;
+        }
         if (!corpus.empty())
         {
             char name[64];
@@ -149,11 +177,17 @@ int main(int argc, char** argv)
 
         // outputs live longer than both nets: they come from the nets' pool allocators
         std::vector<ncnn::Mat> out_a, out_b;
+        if (poison > 0) hunt::set_poison(poison);
         ncnn::Net a;
         a.opt.use_vulkan_compute = false;
         a.opt.use_fp16_storage = a.opt.use_fp16_packed = a.opt.use_fp16_arithmetic = false;
         a.opt.num_threads = 1;
-        if (a.load_param_mem(param.c_str()) != 0 || a.load_model(bin.empty() ? (const unsigned char*)"" : &bin[0]) < 0 || run_net(a, d, out_a, c.spec->outs) != 0)
+        if (poison > 0)
+        {
+            a.opt.blob_allocator = &poison_allocator;
+            a.opt.workspace_allocator = &poison_allocator;
+        }
+        if (a.load_param_mem(param.c_str()) != 0 || a.load_model(membin) < 0 || run_net(a, d, out_a, c.spec->outs) != 0)
         {
             // the layer rejects the case itself (output size <= 0 etc): not a test
             printf("inv\tmw\t%s\tmsg=original model does not run\n", c.id.c_str());
@@ -233,7 +267,25 @@ int main(int argc, char** argv)
                 if (strncmp(line, c.spec->type.c_str(), c.spec->type.size()) == 0) saved = line;
             if (fp) fclose(fp);
             if (!saved.empty() && saved[saved.size() - 1] == '\n') saved.erase(saved.size() - 1);
-            printf("FAIL\tmw\t%s\tnerr=%.3g\tshape_ok=%d\tsaved=%s\n", c.id.c_str(), rdiff, shape_ok ? 1 : 0, saved.c_str());
+            // which side is wrong: both against the naive layer, and the original model again
+            hunt::set_poison(hunt::POISON_OFF);
+            std::vector<ncnn::Mat> ref, out_a2;
+            std::string e2;
+            double na = -1, nb = -1, na2 = -1;
+            if (hunt::run_naive(c.spec->type, d, 0, ref, e2) == 0)
+            {
+                na = hunt::compare(out_a, ref, 0).nerr;
+                nb = hunt::compare(out_b, ref, 0).nerr;
+            }
+            {
+                if (poison > 0) hunt::set_poison(poison);
+                ncnn::Net a2;
+                a2.opt = a.opt;
+                if (a2.load_param_mem(param.c_str()) == 0 && a2.load_model(membin) >= 0 && run_net(a2, d, out_a2, c.spec->outs) == 0 && !ref.empty())
+                    na2 = hunt::compare(out_a2, ref, 0).nerr;
+                hunt::set_poison(hunt::POISON_OFF);
+            }
+            printf("FAIL\tmw\t%s\tnerr=%.3g\tshape_ok=%d\tnerr_a=%.3g\tnerr_b=%.3g\tnerr_a2=%.3g\tsaved=%s\n", c.id.c_str(), rdiff, shape_ok ? 1 : 0, na, nb, na2, saved.c_str());
             nfail++;
         }
         else
@@ -241,6 +293,7 @@ int main(int argc, char** argv)
             printf("ok\tmw\t%s\n", c.id.c_str());
             nok++;
         }
+        hunt::set_poison(hunt::POISON_OFF);
         fflush(stdout);
     }
     printf("SUMMARY\tmwround\tok=%d\tfail=%d\terr=%d\n", nok, nfail, nerr);

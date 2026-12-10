@@ -14,6 +14,9 @@
 #   validation=0|core|sync|gpuav  run the gpu sweep under VK_LAYER_KHRONOS_validation
 #   dump=<cfgs>                   write output signatures of these configs for tools/xdiff.py
 #   seed=N  timeout=<s per probe process>  patch64=<base64 git diff applied to the source first>
+#   poison=nan,rand               layersweep --poison (patches/poison_malloc.patch is always applied)
+#   extra=<args>                  extra layersweep args, ';' separated (e.g. --tol-scale;2)
+#   mwargs=<args>                 extra mwround args, ';' separated (e.g. --tight;nan;--repeat;3)
 $ErrorActionPreference = 'Stop'
 function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { Write-Host "$($args[0]) failed ($LASTEXITCODE)"; exit $LASTEXITCODE } }
 function Arg($name, $default) { $v = [Environment]::GetEnvironmentVariable("WB_ARG_$name"); if ($v) { $v } else { $default } }
@@ -35,6 +38,9 @@ $validation = Arg 'VALIDATION' '0'
 $dump = Arg 'DUMP' ''
 $seed = Arg 'SEED' '1'
 $timeout = [int](Arg 'TIMEOUT' '7200')
+$poison = Arg 'POISON' ''
+$extra = @((Arg 'EXTRA' '') -split ';' | Where-Object { $_ })
+$mwextra = @((Arg 'MWARGS' '') -split ';' | Where-Object { $_ })
 
 $profiles = [ordered]@{
     full     = ''
@@ -47,17 +53,19 @@ $profiles = [ordered]@{
 foreach ($p in $isa) { if (-not $profiles.Contains($p)) { throw "unknown isa profile '$p' (have: $($profiles.Keys -join ', '))" } }
 
 # ---------------------------------------------------------------- build
-$patched = @('src/cpu.cpp')
-git -C $src checkout -- src/cpu.cpp | Out-Host
+$patched = @('src/cpu.cpp', 'src/allocator.h', 'src/allocator.cpp')
+git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp | Out-Host
 git -C $src apply --ignore-whitespace (Join-Path $hunt 'patches/cpu_mask.patch') | Out-Host
 if ($LASTEXITCODE) { Write-Host 'hunt/patches/cpu_mask.patch does not apply to this ref'; exit 1 }
+git -C $src apply --ignore-whitespace (Join-Path $hunt 'patches/poison_malloc.patch') | Out-Host
+if ($LASTEXITCODE) { Write-Host 'hunt/patches/poison_malloc.patch does not apply to this ref'; git -C $src checkout -- src/cpu.cpp; exit 1 }
 $fixPatch = $null
 if ($env:WB_ARG_PATCH64) {
     $fixPatch = Join-Path $out 'applied.patch'
     [IO.File]::WriteAllBytes($fixPatch, [Convert]::FromBase64String($env:WB_ARG_PATCH64))
     git -C $src apply --ignore-whitespace --numstat $fixPatch | ForEach-Object { $patched += ($_ -split "`t")[2] }
     git -C $src apply --ignore-whitespace $fixPatch | Out-Host
-    if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; git -C $src checkout -- src/cpu.cpp; exit 1 }
+    if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp; exit 1 }
     Write-Host "applied patch64 to: $($patched -join ' ')"
 }
 try {
@@ -133,7 +141,7 @@ function Invoke-Sweep($label, $exe, [string[]]$probeArgs, $mask) {
     return $file
 }
 
-$common = @('--seed', $seed) + ($only | ForEach-Object { @('--only', $_) }) + $specs
+$common = @('--seed', $seed) + $extra + $(if ($poison) { @('--poison', $poison) } else { @() }) + ($only | ForEach-Object { @('--only', $_) }) + $specs
 $labels = @()
 if ($mode -in 'sweep', 'all') {
     $first = $true
@@ -157,7 +165,7 @@ if ($mode -in 'sweep', 'all') {
     }
 }
 if ($mode -in 'mwround', 'all') {
-    $mwArgs = @('--keep', $raw) + ($only | ForEach-Object { @('--only', $_) }) + $specs
+    $mwArgs = @('--keep', $raw) + $mwextra + ($only | ForEach-Object { @('--only', $_) }) + $specs
     $f = Invoke-Sweep 'msvc-mwround' $mwround $mwArgs ''
     # mwround has no DONE line; its SUMMARY line ends the run
     $labels += "msvc-mwround=$f"

@@ -53,8 +53,15 @@ if(MSVC)
     add_definitions(/wd4996)
 endif()
 
-add_library(hunt STATIC common/hunt.cpp)
+add_library(hunt STATIC common/hunt.cpp common/poison.cpp)
 target_link_libraries(hunt PUBLIC ncnn)
+# patches/poison_malloc.patch adds a fill hook to ncnn::fastMalloc; without it only the
+# allocators in common/poison.cpp poison memory
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/../src/allocator.h _hunt_hook REGEX "g_hunt_poison_fill")
+if(_hunt_hook)
+    target_compile_definitions(hunt PUBLIC HUNT_HAVE_POISON_HOOK=1)
+    message(STATUS "hunt: fastMalloc poison hook present")
+endif()
 target_include_directories(hunt PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/common
     ${CMAKE_CURRENT_SOURCE_DIR}/../src

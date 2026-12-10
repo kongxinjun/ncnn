@@ -74,6 +74,29 @@ def main():
                 vid = re.search(r'(VUID-[\w-]+|SYNC-[\w-]+|UNASSIGNED-[\w-]+)', msg)
                 case_id = last_case.split('\t')[2] if last_case.count('\t') >= 2 else ''
                 vals[(label, vid.group(1) if vid else msg[:80], case_id.split(':')[0])] += 1
+            elif tag == 'PFAIL' and len(f) >= 3:
+                # poison mismatch: same case and config differ between two fill patterns
+                totals['PFAIL'] += 1
+                key = (label, f[2].split(':')[0], f[1] + '/poison')
+                g = groups.setdefault(key, {'ok': 0, 'FAIL': 0, 'ERR': 0, 'worst': 0.0, 'worst_case': '', 'known': 0, 'first': ''})
+                note = ''
+                for rx, n in known:
+                    if rx.search(f'{label}\t{f[1]}/poison\t{f[2]}'):
+                        note = n
+                        break
+                if note:
+                    g['known'] += 1
+                    known_hits[note] += 1
+                else:
+                    g['FAIL'] += 1
+                    g['worst'] = float('inf')
+                    g['worst_case'] = line
+                    if not g['first']:
+                        g['first'] = line
+                    body = f'<failure message={quoteattr(" ".join(f[3:])[:300])}>{escape(line)}</failure>'
+                    junit.append(f'  <testcase classname={quoteattr("hunt." + key[1])} name={quoteattr(label + " " + key[2] + " " + f[2])}>{body}</testcase>')
+            elif tag == 'POISON':
+                headers.setdefault(label, []).append(line)
             elif tag in ('ok', 'FAIL', 'ERR') and len(f) >= 3:
                 cfg, case = f[1], f[2]
                 spec = case.split(':')[0]
@@ -116,7 +139,7 @@ def main():
     for label, h in headers.items():
         md.append(f'- **{label}**: ' + ' | '.join(x.replace('\t', ' ') for x in h))
     md.append('')
-    md.append(f'results: ok={totals["ok"]} fail={totals["FAIL"]} err={totals["ERR"]} crashes={len(crashes)} validation={sum(vals.values())} known={sum(known_hits.values())}')
+    md.append(f'results: ok={totals["ok"]} fail={totals["FAIL"]} poison_fail={totals["PFAIL"]} err={totals["ERR"]} crashes={len(crashes)} validation={sum(vals.values())} known={sum(known_hits.values())}')
     md.append('')
     bad = [(k, g) for k, g in groups.items() if g['FAIL'] or g['ERR']]
     if bad:
