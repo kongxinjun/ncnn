@@ -98,8 +98,9 @@ struct Model
 
 static bool prepare(const std::string& spec, Model& m)
 {
-    size_t colon = spec.rfind(':');
-    if (colon != std::string::npos && spec.find(".param") < colon)
+    // model.param:model.bin; split after ".param", windows paths have drive colons
+    const size_t colon = spec.find(".param:") == std::string::npos ? std::string::npos : spec.find(".param:") + 6;
+    if (colon != std::string::npos)
     {
         m.param = spec.substr(0, colon);
         m.bin = spec.substr(colon + 1);

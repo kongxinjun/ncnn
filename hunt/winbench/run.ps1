@@ -228,13 +228,27 @@ if ($mode -eq 'probe') {
     foreach ($t in @((Arg 'PROBEARGS' '') -split ';' | Where-Object { $_ })) {
         if ($t -eq '@bench') { $pa += @(Get-ChildItem (Join-Path $src 'benchmark/models') -Filter *.param | Where-Object { $_.Name -notmatch 'int8|vgg16' } | ForEach-Object { $_.FullName }) }
         elseif ($t -eq '@llm') { $pa += "dir=$(Join-Path $src 'benchmark/models/llm')" }
+        elseif ($t -like '@asset:*') {
+            # nihui/ncnn-assets model, downloaded once into WB_CACHE: @asset:mobilenetv3_ssdlite_voc
+            $name = $t.Substring(7)
+            $dir = Join-Path $env:WB_CACHE 'ncnn-assets'
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            foreach ($ext in 'param', 'bin') {
+                $f = Join-Path $dir "$name.$ext"
+                if (-not (Test-Path $f)) {
+                    & curl.exe -fL --retry 3 --retry-all-errors -o $f "https://github.com/nihui/ncnn-assets/raw/master/models/$name.$ext"
+                    if ($LASTEXITCODE) { Remove-Item $f -ErrorAction SilentlyContinue; throw "could not download $name.$ext" }
+                }
+            }
+            $pa += "$(Join-Path $dir "$name.param"):$(Join-Path $dir "$name.bin")"
+        }
         else { $pa += $t }
     }
     if ($validation -ne '0') { Enable-Validation $validation }
     $file = Join-Path $raw "msvc-$name.txt"
     $errf = Join-Path $raw "msvc-$name.err.txt"
     Write-Host "$exe $($pa -join ' ')"
-    $p = Start-Process -FilePath $exe -ArgumentList ($pa | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -NoNewWindow -PassThru -RedirectStandardOutput $file -RedirectStandardError $errf
+    $p = Start-Process -FilePath $exe -WorkingDirectory $src -ArgumentList ($pa | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -NoNewWindow -PassThru -RedirectStandardOutput $file -RedirectStandardError $errf
     $null = $p.Handle
     $rc = if ($p.WaitForExit($timeout * 1000)) { $p.ExitCode } else { $p.Kill(); 124 }
     Add-Content $file "EXIT`t$name`trc=$rc"
