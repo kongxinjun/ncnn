@@ -14,6 +14,7 @@
 #   validation=0|core|sync|gpuav  run the gpu sweep under VK_LAYER_KHRONOS_validation
 #   dump=<cfgs>                   write output signatures of these configs for tools/xdiff.py
 #   seed=N  timeout=<s per probe process>  patch64=<base64 git diff applied to the source first>
+#   restarts=N                    crash restarts per probe (default 3000)
 #   poison=nan,rand               layersweep --poison (patches/poison_malloc.patch is always applied)
 #   extra=<args>                  extra layersweep args, ';' separated (e.g. --tol-scale;2)
 #   pairwise=1                    cpu configs per isa and gpu configs from tools/pairwise.py (all
@@ -45,6 +46,8 @@ $dump = Arg 'DUMP' ''
 $seed = Arg 'SEED' '1'
 $timeout = [int](Arg 'TIMEOUT' '7200')
 $poison = Arg 'POISON' ''
+# crash restarts per probe process; known crashers (round 10 finding 3, #7327) can use up a few hundred
+$maxRestarts = [int](Arg 'RESTARTS' '3000')
 $extra = @((Arg 'EXTRA' '') -split ';' | Where-Object { $_ })
 $pairCpu = @{}
 if ((Arg 'PAIRWISE' '0') -ne '0') {
@@ -171,7 +174,7 @@ function Invoke-Sweep($label, $exe, [string[]]$probeArgs, $mask) {
     Set-Content $file '' -NoNewline
     $env:NCNN_CPU_MASK = $mask
     $start = 0
-    for ($attempt = 0; $attempt -lt 300; $attempt++) {
+    for ($attempt = 0; $attempt -lt $maxRestarts; $attempt++) {
         $part = Join-Path $raw "$label.part.txt"
         $argList = @($probeArgs + @('--start', "$start")) | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }
         $p = Start-Process -FilePath $exe -ArgumentList $argList -NoNewWindow -PassThru `
