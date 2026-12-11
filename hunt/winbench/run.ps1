@@ -230,22 +230,27 @@ if ($mode -eq 'probe') {
         elseif ($t -eq '@llm') { $pa += "dir=$(Join-Path $src 'benchmark/models/llm')" }
         elseif ($t -like '@asset:*') {
             # nihui/ncnn-assets model, downloaded once into WB_CACHE: @asset:mobilenetv3_ssdlite_voc
-            $name = $t.Substring(7)
+            # the box's link to github can crawl at a few hundred bytes per second: give up on a
+            # model after 20 minutes or below 2 KB/s for 2 minutes and run the probe without it;
+            # <model>.ok marks a complete download (an interrupted one is fetched again)
+            $asset = $t.Substring(7)
             $dir = Join-Path $env:WB_CACHE 'ncnn-assets'
             New-Item -ItemType Directory -Force $dir | Out-Null
-            # the box's link to github can crawl at a few hundred bytes per second: give up on a
-            # model after 20 minutes or below 2 KB/s for 2 minutes and run the probe without it
-            $ok = $true
-            foreach ($ext in 'param', 'bin') {
-                $f = Join-Path $dir "$name.$ext"
-                if (-not (Test-Path $f)) {
-                    & curl.exe -fL --retry 3 --retry-all-errors --max-time 1200 --speed-limit 2048 --speed-time 120 -o "$f.part" "https://github.com/nihui/ncnn-assets/raw/master/models/$name.$ext"
+            $okfile = Join-Path $dir "$asset.ok"
+            $ok = Test-Path $okfile
+            if (-not $ok) {
+                $ok = $true
+                foreach ($ext in 'param', 'bin') {
+                    $f = Join-Path $dir "$asset.$ext"
+                    Remove-Item $f -ErrorAction SilentlyContinue
+                    & curl.exe -fL --retry 3 --retry-all-errors --max-time 1200 --speed-limit 2048 --speed-time 120 -o "$f.part" "https://github.com/nihui/ncnn-assets/raw/master/models/$asset.$ext"
                     if ($LASTEXITCODE) { Remove-Item "$f.part" -ErrorAction SilentlyContinue; $ok = $false; break }
                     Move-Item "$f.part" $f
                 }
+                if ($ok) { Set-Content $okfile 'ok' }
             }
-            if ($ok) { $pa += "$(Join-Path $dir "$name.param"):$(Join-Path $dir "$name.bin")" }
-            else { Write-Host "could not download $name from ncnn-assets, running without it" }
+            if ($ok) { $pa += "$(Join-Path $dir "$asset.param"):$(Join-Path $dir "$asset.bin")" }
+            else { Write-Host "could not download $asset from ncnn-assets, running without it" }
         }
         else { $pa += $t }
     }
