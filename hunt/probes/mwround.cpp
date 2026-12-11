@@ -64,7 +64,10 @@ static std::vector<unsigned char> build_bin(const hunt::LayerData& d)
     {
         const ncnn::Mat& m = d.weights[i];
         const int t = d.weight_types[i];
-        size_t n = m.total() * m.elemsize;
+        // the element count, not total(): a 1D Mat's cstep is aligned to 16 bytes, and writing
+        // the padding shifted every later weight by up to 3 elements of uninitialized memory
+        // (round 11 lead 6: random round trip mismatches on MSVC, where that memory is not zero)
+        size_t n = (size_t)m.w * m.h * m.d * m.c * m.elemsize;
         if (t == 0)
         {
             unsigned int flag = m.elemsize == 1u ? 0x000D4B38 : 0; // int8 or raw float32
@@ -290,7 +293,18 @@ int main(int argc, char** argv)
         }
         else
         {
-            printf("ok\tmw\t%s\n", c.id.c_str());
+            if (getenv("HUNT_MW_REF"))
+            {
+                // also check the original model against the naive layer (lead 6)
+                hunt::set_poison(hunt::POISON_OFF);
+                std::vector<ncnn::Mat> ref;
+                std::string e2;
+                double na = -1;
+                if (hunt::run_naive(c.spec->type, d, 0, ref, e2) == 0) na = hunt::compare(out_a, ref, 0).nerr;
+                printf("ok\tmw\t%s\tnerr_a=%.3g\n", c.id.c_str(), na);
+            }
+            else
+                printf("ok\tmw\t%s\n", c.id.c_str());
             nok++;
         }
         hunt::set_poison(hunt::POISON_OFF);
