@@ -81,6 +81,16 @@ static void print_cpu_info()
 #endif
 }
 
+static unsigned long long weight_sum(const ncnn::Mat& m)
+{
+    // fnv-1a over the weight bytes
+    unsigned long long h = 1469598103934665603ull;
+    const unsigned char* p = (const unsigned char*)m.data;
+    const size_t n = (size_t)m.w * m.h * m.d * m.c * m.elemsize;
+    for (size_t i = 0; p && i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
 static void dump_out(FILE* fp, const std::string& key, const std::vector<ncnn::Mat>& out)
 {
     // text record per top blob for tools/xdiff.py: key, shape, element count, sum, abs sum and
@@ -460,6 +470,26 @@ int main(int argc, char** argv)
                     psm.ok++;
             }
             hunt::set_poison(hunt::POISON_OFF);
+            {
+                // the layers get the case's weights without a copy (ModelBinFromMatArray): a layer
+                // that writes into them corrupts every later config of the same case
+                static std::vector<unsigned long long> sums;
+                if (k == 0)
+                {
+                    sums.clear();
+                    for (size_t wi = 0; wi < d.weights.size(); wi++) sums.push_back(weight_sum(d.weights[wi]));
+                }
+                for (size_t wi = 0; wi < d.weights.size() && wi < sums.size(); wi++)
+                {
+                    const unsigned long long now = weight_sum(d.weights[wi]);
+                    if (now != sums[wi])
+                    {
+                        printf("WMOD\t%s\t%s\tweight %d changed by this config\n", cfg.name.c_str(), c.id.c_str(), (int)wi);
+                        sums[wi] = now;
+                        total_fail++;
+                    }
+                }
+            }
             CfgSummary& sm = summary[cfg.name];
             if (ret == 233)
             {
