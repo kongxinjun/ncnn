@@ -233,14 +233,19 @@ if ($mode -eq 'probe') {
             $name = $t.Substring(7)
             $dir = Join-Path $env:WB_CACHE 'ncnn-assets'
             New-Item -ItemType Directory -Force $dir | Out-Null
+            # the box's link to github can crawl at a few hundred bytes per second: give up on a
+            # model after 20 minutes or below 2 KB/s for 2 minutes and run the probe without it
+            $ok = $true
             foreach ($ext in 'param', 'bin') {
                 $f = Join-Path $dir "$name.$ext"
                 if (-not (Test-Path $f)) {
-                    & curl.exe -fL --retry 3 --retry-all-errors -o $f "https://github.com/nihui/ncnn-assets/raw/master/models/$name.$ext"
-                    if ($LASTEXITCODE) { Remove-Item $f -ErrorAction SilentlyContinue; throw "could not download $name.$ext" }
+                    & curl.exe -fL --retry 3 --retry-all-errors --max-time 1200 --speed-limit 2048 --speed-time 120 -o "$f.part" "https://github.com/nihui/ncnn-assets/raw/master/models/$name.$ext"
+                    if ($LASTEXITCODE) { Remove-Item "$f.part" -ErrorAction SilentlyContinue; $ok = $false; break }
+                    Move-Item "$f.part" $f
                 }
             }
-            $pa += "$(Join-Path $dir "$name.param"):$(Join-Path $dir "$name.bin")"
+            if ($ok) { $pa += "$(Join-Path $dir "$name.param"):$(Join-Path $dir "$name.bin")" }
+            else { Write-Host "could not download $name from ncnn-assets, running without it" }
         }
         else { $pa += $t }
     }
