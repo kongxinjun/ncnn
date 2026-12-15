@@ -14,7 +14,8 @@
 //   configs as in netdiff (-cm0 -p0 -sg0 -shm0 -light0), lightmode on by default like an app
 //   --llm hidden,rope_half,P: the model is a benchmark/models/llm decoder (inputs in0..in3 and a
 //   kv_cache Input, like benchncnn_llm): stage "prefill" runs P tokens without cache, stage "decode"
-//   one token on the cpu fp32 kv cache of that prefill; each stage is reported as <param>@<stage>
+//   one token on the cpu fp32 kv cache of that prefill; each stage is reported as <param>@<stage>;
+//   --llm auto,P takes hidden and rope_half from the benchncnn_llm table by file name
 // output: LAYER <model> <idx> <type> <name> in=<shapes> out=<shapes>
 //         LTIME <cfg> <model> <idx> <type> <name> us=<median> min=<min> n=<count>
 //         NET <cfg> <model> wall_ms=<median extract> gpu_ms=<sum of layer medians> cpu_layers_ms=<...>
@@ -126,6 +127,7 @@ struct Model
 };
 
 static int g_llm_hidden = 0, g_llm_rope = 0, g_llm_len = 0;
+static bool g_llm_auto = false;
 
 static int load(ncnn::Net& net, const Model& m)
 {
@@ -168,6 +170,22 @@ static ncnn::Mat llm_mask(int cur, int past)
 
 static int run_stage(ncnn::Net& net, const Stage& st, std::vector<ncnn::Mat>* all_blobs, std::vector<int>* want, std::vector<ncnn::Mat>* got);
 
+static bool llm_dims_by_name(const std::string& path, int& hidden, int& rope)
+{
+    // benchmark/benchncnn_llm.cpp model table
+    static const struct { const char* name; int hidden, rope; } t[] = {
+        {"hunyuan_0.5b", 1024, 64}, {"minicpm4_0.5b", 1024, 32}, {"qwen2.5_0.5b", 896, 32}, {"qwen3_0.6b", 1024, 64},
+        {"llama3.2_1b", 2048, 32}, {"tinyllama_1.1b", 2048, 32}, {"youtu_llm_2b", 2048, 64}};
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+        if (path.find(t[i].name) != std::string::npos)
+        {
+            hidden = t[i].hidden;
+            rope = t[i].rope;
+            return true;
+        }
+    return false;
+}
+
 static bool prepare(const std::string& spec, Model& m)
 {
     // model.param:model.bin; split after ".param", windows paths have drive colons
@@ -185,6 +203,7 @@ static bool prepare(const std::string& spec, Model& m)
     if (g_llm_len > 0)
     {
         const int P = g_llm_len;
+        if (g_llm_auto && !llm_dims_by_name(m.param, g_llm_hidden, g_llm_rope)) return false;
         Stage pre;
         pre.tag = "prefill";
         pre.inputs.push_back(std::make_pair(blob_index(net, "in0"), random_mat(g_llm_hidden, P, 0, s)));
@@ -366,6 +385,7 @@ int main(int argc, char** argv)
         else if (a == "--llm" && i + 1 < argc)
         {
             std::vector<std::string> v = hunt::split(argv[++i], ',');
+            g_llm_auto = v[0] == "auto";
             g_llm_hidden = atoi(v[0].c_str());
             g_llm_rope = atoi(v[1].c_str());
             g_llm_len = v.size() > 2 ? atoi(v[2].c_str()) : 256;

@@ -298,13 +298,15 @@ if ($mode -in 'sweep', 'all') {
 }
 if ($mode -eq 'probe') {
     # whole-model probes: vklife (lifecycle / memory / storage modes) or llmdiff (LLM + kv cache);
-    # @bench expands to the fp32 benchmark models (random weights), @llm to benchmark/models/llm
+    # @bench expands to the fp32 benchmark models (random weights), @llm to benchmark/models/llm,
+    # @llmdec to the decoder params there (vkprof --llm auto,P)
     $name = Arg 'PROBE' 'vklife'
     $exe = Join-Path $build "Release/$name.exe"
     $pa = @()
     foreach ($t in @((Arg 'PROBEARGS' '') -split ';' | Where-Object { $_ })) {
         if ($t -eq '@bench') { $pa += @(Get-ChildItem (Join-Path $src 'benchmark/models') -Filter *.param | Where-Object { $_.Name -notmatch 'int8|vgg16' } | ForEach-Object { $_.FullName }) }
         elseif ($t -eq '@llm') { $pa += "dir=$(Join-Path $src 'benchmark/models/llm')" }
+        elseif ($t -eq '@llmdec') { $pa += @(Get-ChildItem (Join-Path $src 'benchmark/models/llm') -Filter *_decoder.ncnn.param | ForEach-Object { $_.FullName }) }
         elseif ($t -like '@asset:*') {
             # nihui/ncnn-assets model, downloaded once into WB_CACHE: @asset:mobilenetv3_ssdlite_voc
             # the box's link to github can crawl at a few hundred bytes per second: give up on a
