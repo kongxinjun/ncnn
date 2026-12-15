@@ -1,5 +1,5 @@
 diff --git a/src/gpu.cpp b/src/gpu.cpp
-index 996c58ab..612499d5 100644
+index 996c58ab..afe3030e 100644
 --- a/src/gpu.cpp
 +++ b/src/gpu.cpp
 @@ -508,6 +508,18 @@ void GpuInfoPrivate::query_properties()
@@ -35,7 +35,23 @@ index 996c58ab..612499d5 100644
      prefer_shader_local_memory = false;
  
      if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
-@@ -1727,6 +1746,11 @@ void GpuInfoPrivate::query_extension_properties()
+@@ -1559,6 +1578,15 @@ void GpuInfoPrivate::query_extension_properties()
+ 
+         vkGetPhysicalDeviceProperties2KHR(physicalDevice, &queryProperties);
+ 
++        // test only (hunt): NCNN_FAKE_INT8DOT_ACCEL=1 marks packed 4x8 signed / unsigned dot products as
++        // accelerated, so the int8 shaders use dotPacked4x8EXT where the driver says it is emulated
++        if (getenv("NCNN_FAKE_INT8DOT_ACCEL") && atoi(getenv("NCNN_FAKE_INT8DOT_ACCEL")))
++        {
++            queryShaderIntegerDotProductProperties.integerDotProduct4x8BitPackedSignedAccelerated = VK_TRUE;
++            queryShaderIntegerDotProductProperties.integerDotProduct4x8BitPackedUnsignedAccelerated = VK_TRUE;
++            queryShaderIntegerDotProductProperties.integerDotProduct4x8BitPackedMixedSignednessAccelerated = VK_TRUE;
++        }
++
+         // append subgroup rotate
+         if (support_VK_KHR_shader_subgroup_rotate)
+         {
+@@ -1727,6 +1755,11 @@ void GpuInfoPrivate::query_extension_properties()
          }
      }
  

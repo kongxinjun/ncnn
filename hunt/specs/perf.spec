@@ -211,3 +211,16 @@ input = 128,$lk,8
 grid = lq=1,2,4,8,16,32,64,128,256 lk=256,1024,4096
 sample = 0
 tol = fp16a:0.05
+
+[conv-int8-perf]
+# int8 convolution (dequantized output) at model sizes: the packed 4x8 dot product path
+# (dotPacked4x8EXT) against the unpacking fallback, see NCNN_FAKE_INT8DOT_ACCEL
+type = Convolution
+param = 0=$cout 1=$k 4=($k==3?1:0) 5=1 6=$cout*$cin*$k*$k 8=1
+input = $s,$s,$cin
+w2 = qs 0
+w3 = qin
+grid = k=1,3 s=14,28,56 cin=64,128,256 cout=64,128,256
+when = $s * $s * $cin <= 401408
+sample = 0
+tol = fp32:0.02 fp16s:0.03 fp16a:0.05 bf16:0.05

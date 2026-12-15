@@ -1266,6 +1266,13 @@ int pick_gpu(const std::string& want, std::string& desc)
         snprintf(buf, sizeof(buf), "%d %s vendor=0x%04x fp16s=%d fp16a=%d bf16s=%d int8s=%d coopmat=%d subgroup=%d", pick, info.device_name(), info.vendor_id(),
                  info.support_fp16_storage(), info.support_fp16_arithmetic(), info.support_bf16_storage(), info.support_int8_storage(), info.support_cooperative_matrix(), info.subgroup_size());
         desc = buf;
+        // capability line for the vkpeak cross-check (round 12): what ncnn will actually use
+        const VkPhysicalDeviceShaderIntegerDotProductProperties& dp = info.queryShaderIntegerDotProductProperties();
+        snprintf(buf, sizeof(buf), "\tCAPS int8dot_ext=%d int8dot_feature=%d int8dot_4x8_signed_accel=%d bf16cm=%d int8cm=%d subgroup=%u..%u prefer_slm=%d max_wg=%u,%u,%u max_inv=%u shm=%u",
+                 info.support_VK_KHR_shader_integer_dot_product(), info.queryShaderIntegerDotProductFeatures().shaderIntegerDotProduct ? 1 : 0, dp.integerDotProduct4x8BitPackedSignedAccelerated ? 1 : 0,
+                 info.support_bf16_cooperative_matrix(), info.support_int8_cooperative_matrix(), info.min_subgroup_size(), info.max_subgroup_size(), info.prefer_shader_local_memory(),
+                 info.max_workgroup_count_x(), info.max_workgroup_count_y(), info.max_workgroup_count_z(), info.max_workgroup_invocations(), info.max_shared_memory_size());
+        desc += buf;
     }
     else
         desc = "none";
