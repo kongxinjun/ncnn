@@ -71,6 +71,11 @@ target_include_directories(hunt PUBLIC
 add_executable(layersweep probes/layersweep.cpp)
 target_link_libraries(layersweep PRIVATE hunt)
 
+if(NCNN_VULKAN)
+    add_executable(casediff probes/casediff.cpp)
+    target_link_libraries(casediff PRIVATE hunt)
+endif()
+
 if(NCNN_STRING)
     add_executable(mwround probes/mwround.cpp)
     target_link_libraries(mwround PRIVATE hunt)

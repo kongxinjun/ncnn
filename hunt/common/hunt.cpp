@@ -113,7 +113,15 @@ struct Rng
     }
     float uniform(float a, float b)
     {
-        return a + (b - a) * (float)((next() >> 11) * (1.0 / 9007199254740992.0));
+        float v = a + (b - a) * (float)((next() >> 11) * (1.0 / 9007199254740992.0));
+        // never exactly halfway between two bf16 / fp16 values: the arm / x86 cpu casts round
+        // those to even, the vulkan shaders and float32_to_bfloat16 round them up, and a one ulp
+        // input difference shows as a large error after a normalization (round 12, LayerNorm)
+        unsigned int u;
+        memcpy(&u, &v, 4);
+        if ((u & 0xffff) == 0x8000 || (u & 0x1fff) == 0x1000) u += 1;
+        memcpy(&v, &u, 4);
+        return v;
     }
 };
 
