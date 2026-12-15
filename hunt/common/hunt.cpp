@@ -949,6 +949,118 @@ static ncnn::Mat round_mat(const ncnn::Mat& m, int mode)
     return f;
 }
 
+struct ParamDictView
+{
+    const ncnn::ParamDict& pd;
+    explicit ParamDictView(const ncnn::ParamDict& p)
+        : pd(p)
+    {
+    }
+    int geti(int id, int def) const
+    {
+        return pd.get(id, def);
+    }
+    float getf(int id, float def) const
+    {
+        return pd.get(id, def);
+    }
+};
+
+// double precision two-pass reference for the norm layers: the naive fp32 layers accumulate the
+// whole group in float in input order, which drifts on large groups with a large mean (round 12:
+// the generic GroupNorm is off by 50% at mean 1000 over 1M elements, the gpu one is not)
+static bool norm_ref64(const std::string& type, const ParamDictView& pd, const std::vector<ncnn::Mat>& weights, const ncnn::Mat& x, ncnn::Mat& out)
+{
+    if (type != "GroupNorm" && type != "InstanceNorm" && type != "LayerNorm" && type != "RMSNorm")
+        return false;
+    if ((type == "GroupNorm" || type == "InstanceNorm") && x.dims < 3)
+        return false;
+    out = x.clone();
+    const int channels = x.dims >= 3 ? x.c : 1;
+    const int n = x.dims >= 3 ? x.w * x.h * x.d : x.w * x.h;
+    // groups as (first channel, channel count, offset in channel, length)
+    struct G
+    {
+        int c0, nc, off, len;
+    };
+    std::vector<G> groups;
+    double eps = 0;
+    int affine = 0, per_channel_affine = 0;
+    bool rms = false;
+    if (type == "GroupNorm")
+    {
+        const int g = pd.geti(0, 1);
+        eps = pd.getf(2, 0.001f);
+        affine = pd.geti(3, 1);
+        per_channel_affine = 1;
+        if (g <= 0 || channels % g) return false;
+        for (int i = 0; i < g; i++)
+        {
+            G t = {i * (channels / g), channels / g, 0, n};
+            groups.push_back(t);
+        }
+    }
+    else if (type == "InstanceNorm")
+    {
+        eps = pd.getf(1, 0.001f);
+        affine = pd.geti(2, 1);
+        per_channel_affine = 1;
+        for (int q = 0; q < channels; q++)
+        {
+            G t = {q, 1, 0, n};
+            groups.push_back(t);
+        }
+    }
+    else
+    {
+        const int affine_size = pd.geti(0, 0);
+        eps = pd.getf(1, 0.001f);
+        affine = pd.geti(2, 1);
+        rms = type == "RMSNorm";
+        if (affine_size <= 0 || n % affine_size) return false;
+        for (int q = 0; q < channels; q++)
+            for (int o = 0; o < n; o += affine_size)
+            {
+                G t = {q, 1, o, affine_size};
+                groups.push_back(t);
+            }
+    }
+    for (size_t gi = 0; gi < groups.size(); gi++)
+    {
+        const G& g = groups[gi];
+        const double count = (double)g.nc * g.len;
+        double mean = 0;
+        if (!rms)
+        {
+            double sum = 0;
+            for (int q = g.c0; q < g.c0 + g.nc; q++)
+                for (int i = 0; i < g.len; i++) sum += ((const float*)x.channel(q))[g.off + i];
+            mean = sum / count;
+        }
+        double sq = 0;
+        for (int q = g.c0; q < g.c0 + g.nc; q++)
+            for (int i = 0; i < g.len; i++)
+            {
+                const double v = ((const float*)x.channel(q))[g.off + i] - mean;
+                sq += v * v;
+            }
+        const double inv = 1.0 / sqrt(sq / count + eps);
+        for (int q = g.c0; q < g.c0 + g.nc; q++)
+            for (int i = 0; i < g.len; i++)
+            {
+                double v = (((const float*)x.channel(q))[g.off + i] - mean) * inv;
+                if (affine)
+                {
+                    const int wi = per_channel_affine ? q : i;
+                    v *= ((const float*)weights[0])[wi];
+                    if (!rms) v += ((const float*)weights[1])[wi];
+                }
+                ((float*)out.channel(q))[g.off + i] = (float)v;
+            }
+    }
+    return true;
+}
+
 int run_naive(const std::string& type, const LayerData& d, int round_mode, std::vector<ncnn::Mat>& out, std::string& err)
 {
     std::vector<ncnn::Mat> weights(d.weights.size());
@@ -966,6 +1078,16 @@ int run_naive(const std::string& type, const LayerData& d, int round_mode, std::
             in[i] = round_mat(d.inputs[i], round_mode);
         else
             in[i] = d.inputs[i].clone();
+    }
+
+    if (in.size() == 1 && d.ntop == 1 && in[0].elemsize == 4u && in[0].elempack == 1)
+    {
+        ncnn::Mat r;
+        if (norm_ref64(type, ParamDictView(d.pd), weights, in[0], r))
+        {
+            out.assign(1, r);
+            return 0;
+        }
     }
 
     ncnn::Layer* op = ncnn::create_layer_naive(type.c_str());

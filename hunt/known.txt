@@ -12,4 +12,4 @@ c16sa[^\t]*\tconv2d-act:	arm fp16sa winograd F(6,3) error, Tencent/ncnn#7096 (B1
 \tc[^\t]*\tconvdw2d-int8(-s8)?:	grouped int8 ConvolutionDepthWise output never written (round 10 findings 1 x86 / 2 arm, local fix branches)
 \tc[^\t]*\tconv2d-int8-s8:[^\t]*g=	grouped int8 ConvolutionDepthWise output never written (round 10 findings 1 / 2)
 \tc[^\t]*p0[^\t]*\tconv2d(-dil-small)?:[^\t]*d=[2-9]	dilated Convolution with an output smaller than the dilation, packing off (round 10 finding 3, local fix branch)
-\tg16[sp][^\t]*\tred-(contig|multi|all|1d2d|4d):	fp16 storage: sums past 65504 are inf by design
+\tg16[sp][^\t]*\tred-(contig|multi|all|1d2d|4d|split|channel|many-rows):	fp16 storage: sums past 65504 are inf by design
