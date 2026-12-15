@@ -199,3 +199,15 @@ input = $s,$s,$c : -1,1
 grid = s=7,14,28,56,112 c=16,64,128,256,512
 when = $s * $s * $c <= 1605632
 sample = 0
+
+[sdpa-q-scan]
+# query length scan at fixed kv lengths: where flash attention (fp16 / bf16 storage) starts to beat
+# the qk / softmax / qkv path; decode = 1, speculative / chunked decode = 2..16
+type = SDPA
+param = 5=0
+input = 128,$lq,16
+input = 128,$lk,8
+input = 128,$lk,8
+grid = lq=1,2,4,8,16,32,64,128,256 lk=256,1024,4096
+sample = 0
+tol = fp16a:0.05
