@@ -229,3 +229,44 @@ algorithm switch (wino0 / sgemm0 / w63off) x lightmode x input feeding (any / hi
 configs spread over the 6 x86 profiles, so avx512 / avx2vnni / avx get full sweeps instead of
 the int8-only runs of round 10 — and storage x coopmat x subgroup x slm x lightmode x feeding on
 the gpu (15 configs). `winbench/run.*` take `pairwise=1`.
+
+## Round 12 (2026-12-15)
+
+Two goals: a roofline analysis of the Vulkan layers against the peaks nihui/vkpeak measures, to
+find the layers furthest from what the GPU can do; and the bug hunt on the fused norm / softmax /
+reduction shaders merged on 2026-12-11 (#7392 #7393 #7395 #7396 #7397 #7394), now also on NVIDIA.
+
+### A. timing and the roofline
+
+| piece | what |
+|---|---|
+| `layersweep --time N[,R]` | gpu configs: after the correctness run, the layer's forward is recorded N times back to back in one command buffer between two timestamps, R submits after a warmup, median per forward (`TIME` lines with gpu / wall / min / max time, output shapes and weight bytes). Needs ncnn built with `NCNN_BENCHMARK=ON` (the query pool api only exists there), otherwise wall time only. The numeric check of the same case still runs, so a fast wrong path is caught by the same sweep |
+| `probes/vkprof.cpp` | whole models: a cpu fp32 run prints every layer's input / output shapes (`LAYER`), then each gpu config runs the model `--reps` times with `NCNN_BENCHMARK`'s per-layer timestamps, which vkprof captures from stderr and turns into per-layer medians (`LTIME`, `NET`). `--llm hidden,rope,P` / `--llm auto,P` runs a benchmark/models/llm decoder like benchncnn_llm: a P token prefill, then one decode step on the cpu fp32 kv cache of that prefill, reported as `<param>@prefill` / `@decode` |
+| `tools/roof.py` | `peaks` (vkpeak output -> json, median of runs), `model` (vkprof) and `layer` (layersweep) tables: FLOPs and minimum bytes from the layer type, params and shapes; attainable = min(compute peak, intensity x 2 x copy-d2d) with the compute peak of the config's arithmetic (fp32 / fp16 vec4, the fp16 matrix peak with fp16 accumulation, bf16-matrix as the fp32-accumulation proxy); fraction of attainable, share of the model time, score = share x (1 - fraction) |
+| `tools/cliff.py` | performance cliffs: cases of one family differing in one grid variable, ordered by size; a time that drops by > 30% while the case grows, or jumps > 3x while it grows < 2x |
+| `tools/ab.sh`, `tools/abreport.py`, `run.ps1 mode=ab` | A/B of a candidate fix: base and base + patch64 built side by side, the probe (layersweep / vkprof / benchncnn / benchncnn_llm) run base, fix, base, fix, ... in one job; median per case, speedup and spread of each side |
+| `run.ps1 mode=vkpeak` | nihui/vkpeak (only `vkpeak.cpp` + CMakeLists downloaded, built against the tested ncnn tree through a junction) run 3 times on the NVIDIA GPU, nvidia-smi clocks / power / pstate / event reasons sampled every 500 ms |
+| `specs/perf.spec` | LLM linear shapes (M = 1 .. 512, K / N scans), decode / prefill attention and a query length scan, norms, softmax, CNN convolutions at 224 input, depthwise and grouped convolutions, InnerProduct, Interp, Concat, Permute, Pooling, BinaryOp |
+
+### B. new code, targeted
+
+- `specs/vknew12.spec`: aimed at the branch conditions of the merged code: the split reductions
+  (tiles >= wave and groups < wave: NVIDIA needs extents >= 32768 with < 32 groups, round 11's
+  widest was 16385), fp16 / bf16 packed words straddling rows and cstep padding, Softmax tile
+  sizes (511 / 512 / 513 ...), long strided axes, 4D with long axes, > 65535 rows, channel
+  reductions with pack4 tails, inputs with an offset mean.
+- `patches/gpu_caps.patch` adds `NCNN_FAKE_PREFER_SLM=0/1` (the mobile gpu branches of the new
+  softmax / norm code on a discrete gpu or Apple) and `NCNN_FAKE_MAX_WG_COUNT=N` (lowers
+  maxComputeWorkGroupCount, so the linear / virtualized dispatches run on small blobs).
+
+### C. oracle fixes found this round
+
+- Inputs and weights never sit exactly halfway between two bf16 / fp16 values: the arm / x86 cpu
+  casts round ties to even, the vulkan upload shaders and `float32_to_bfloat16` round them up, and
+  one ulp of input difference showed as a 25% LayerNorm error at mean 50, std 0.6.
+- GroupNorm / InstanceNorm / LayerNorm / RMSNorm are compared with a double precision two-pass
+  reference instead of the fp32 naive layer, which sums the whole group in float in input order
+  (generic GroupNorm: 50% off at mean 1000 over 1M elements; the new vulkan shaders were right).
+- `probes/casediff.cpp`: elementwise diff of one case under one gpu config, and for the norm
+  layers the error of the naive layer, the cpu layer and the gpu config against the double
+  reference (`ERR64`).
