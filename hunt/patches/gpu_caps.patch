@@ -1,18 +1,41 @@
 diff --git a/src/gpu.cpp b/src/gpu.cpp
-index 4b5388fb..7f8a113f 100644
+index 996c58ab..612499d5 100644
 --- a/src/gpu.cpp
 +++ b/src/gpu.cpp
-@@ -508,6 +508,9 @@ void GpuInfoPrivate::query_properties()
+@@ -508,6 +508,18 @@ void GpuInfoPrivate::query_properties()
              type = 2;
          if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
              type = 3;
 +        // test only (hunt): NCNN_FAKE_TYPE=0 makes an integrated gpu take the discrete gpu paths
 +        // (cpu-side fp16 cast on upload, device-only weight and dummy memory preference)
 +        if (getenv("NCNN_FAKE_TYPE")) type = atoi(getenv("NCNN_FAKE_TYPE"));
++    }
++
++    // test only (hunt): NCNN_FAKE_MAX_WG_COUNT=N lowers maxComputeWorkGroupCount in every dimension
++    // to N (never raises it), so the virtualized / linear dispatch paths run on small blobs
++    if (getenv("NCNN_FAKE_MAX_WG_COUNT"))
++    {
++        const uint32_t n = (uint32_t)atoi(getenv("NCNN_FAKE_MAX_WG_COUNT"));
++        for (int k = 0; k < 3; k++)
++            if (n > 0 && n < physicalDeviceProperties.limits.maxComputeWorkGroupCount[k]) physicalDeviceProperties.limits.maxComputeWorkGroupCount[k] = n;
      }
  
      // mali
-@@ -1727,6 +1730,11 @@ void GpuInfoPrivate::query_extension_properties()
+@@ -1396,6 +1408,13 @@ void GpuInfoPrivate::evaluate_rough_score()
+ 
+ void GpuInfoPrivate::resolve_prefer_shader_local_memory()
+ {
++    // test only (hunt): NCNN_FAKE_PREFER_SLM=0/1 overrides the heuristic (mobile gpu paths on a dgpu)
++    if (getenv("NCNN_FAKE_PREFER_SLM"))
++    {
++        prefer_shader_local_memory = atoi(getenv("NCNN_FAKE_PREFER_SLM")) != 0;
++        return;
++    }
++
+     prefer_shader_local_memory = false;
+ 
+     if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+@@ -1727,6 +1746,11 @@ void GpuInfoPrivate::query_extension_properties()
          }
      }
  

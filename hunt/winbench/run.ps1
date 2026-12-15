@@ -156,15 +156,19 @@ if ($mode -eq 'vkpeak') {
         $rc = if ($p.WaitForExit($timeout * 1000)) { $p.ExitCode } else { $p.Kill(); 124 }
         Stop-Process -Id $mon.Id -ErrorAction SilentlyContinue
         Write-Host "vkpeak run $r rc=$rc"
-        Get-Content $vout | ForEach-Object { Write-Host "  $_" }
-        foreach ($l in (Get-Content $vout)) { if ($l -match '^(\S+)\s+=\s+([\d.]+)\s+(\S+)') { $lines += "PEAK`t$r`t$($Matches[1])`t$($Matches[2])`t$($Matches[3])" } }
-        $rows = @(Import-Csv $smi -ErrorAction SilentlyContinue)
+        # device / driver go to stderr, the results to stdout
+        $vlines = @(Get-Content $vout -ErrorAction SilentlyContinue) + @(Get-Content (Join-Path $raw "vkpeak-$r.out.txt") -ErrorAction SilentlyContinue)
+        $vlines | ForEach-Object { Write-Host "  $_" }
+        foreach ($l in $vlines) { if ($l -match '^(\S+)\s+=\s+([\d.]+)\s+(\S+)') { $lines += "PEAK`t$r`t$($Matches[1])`t$($Matches[2])`t$($Matches[3])" } }
+        # nvidia-smi csv: timestamp, sm MHz, mem MHz, power W, pstate, temperature, event reasons
+        $rows = @(Get-Content $smi -ErrorAction SilentlyContinue | Select-Object -Skip 1 | ForEach-Object { , ($_ -split ',' | ForEach-Object { $_.Trim() }) } | Where-Object { $_.Count -ge 7 })
         if ($rows.Count) {
-            $sm = $rows | ForEach-Object { [double](($_.' clocks.current.sm [MHz]' -replace '[^\d.]', '')) } | Measure-Object -Minimum -Maximum -Average
-            $pw = $rows | ForEach-Object { [double](($_.' power.draw [W]' -replace '[^\d.]', '')) } | Measure-Object -Maximum -Average
-            $ps = ($rows | ForEach-Object { $_.' pstate'.Trim() } | Sort-Object -Unique) -join ','
-            $tr = ($rows | ForEach-Object { $_.' clocks_event_reasons.active'.Trim() } | Sort-Object -Unique) -join ','
-            $lines += "SMI`t$r`tsm_mhz=$([int]$sm.Minimum)..$([int]$sm.Maximum) avg=$([int]$sm.Average)`tpower_w=max $($pw.Maximum) avg $([math]::Round($pw.Average,1))`tpstate=$ps`tevents=$tr`tsamples=$($rows.Count)"
+            $sm = $rows | ForEach-Object { [double]($_[1] -replace '[^\d.]', '') } | Measure-Object -Minimum -Maximum -Average
+            $pw = $rows | ForEach-Object { [double]($_[3] -replace '[^\d.]', '') } | Measure-Object -Maximum -Average
+            $ps = ($rows | ForEach-Object { $_[4] } | Sort-Object -Unique) -join ','
+            $tp = ($rows | ForEach-Object { [double]($_[5] -replace '[^\d.]', '') } | Measure-Object -Maximum).Maximum
+            $tr = ($rows | ForEach-Object { $_[6] } | Sort-Object -Unique) -join ','
+            $lines += "SMI`t$r`tsm_mhz=$([int]$sm.Minimum)..$([int]$sm.Maximum) avg=$([int]$sm.Average)`tpower_w=max $($pw.Maximum) avg $([math]::Round($pw.Average,1))`tpstate=$ps`ttemp_max=$tp`tevents=$tr`tsamples=$($rows.Count)"
         }
     }
     $f = Join-Path $raw 'msvc-vkpeak.txt'
