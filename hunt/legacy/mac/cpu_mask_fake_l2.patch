@@ -1,0 +1,30 @@
+--- a/src/cpu.cpp
++++ b/src/cpu.cpp
+@@ -2269,6 +2269,18 @@
+         g_hw_optional_arm_FEAT_FP16 = 1;
+     default:
+         break;
++    }
++    {
++        // test only: NCNN_CPU_MASK=fp16,dotprod,fhm,bf16,i8mm hides features to emulate older cores
++        const char* mask = getenv("NCNN_CPU_MASK");
++        if (mask)
++        {
++            if (strstr(mask, "fp16")) g_hw_optional_arm_FEAT_FP16 = 0;
++            if (strstr(mask, "dotprod")) g_hw_optional_arm_FEAT_DotProd = 0;
++            if (strstr(mask, "fhm")) g_hw_optional_arm_FEAT_FHM = 0;
++            if (strstr(mask, "bf16")) g_hw_optional_arm_FEAT_BF16 = 0;
++            if (strstr(mask, "i8mm")) g_hw_optional_arm_FEAT_I8MM = 0;
++        }
+     }
+ #endif // __aarch64__
+ #endif
+@@ -2301,6 +2313,8 @@
+ #endif // defined __ANDROID__ || defined __linux__
+ 
+     g_cpu_level2_cachesize = get_cpu_level2_cachesize();
++    // test only: emulate the smaller caches of phone cores
++    if (getenv("NCNN_FAKE_L2")) g_cpu_level2_cachesize = atoi(getenv("NCNN_FAKE_L2"));
+     g_cpu_level3_cachesize = get_cpu_level3_cachesize();
+ 
+ #if defined __ANDROID__ || defined __linux__

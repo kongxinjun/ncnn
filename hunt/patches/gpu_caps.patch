@@ -1,0 +1,26 @@
+diff --git a/src/gpu.cpp b/src/gpu.cpp
+index 4b5388fb..7f8a113f 100644
+--- a/src/gpu.cpp
++++ b/src/gpu.cpp
+@@ -508,6 +508,9 @@ void GpuInfoPrivate::query_properties()
+             type = 2;
+         if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+             type = 3;
++        // test only (hunt): NCNN_FAKE_TYPE=0 makes an integrated gpu take the discrete gpu paths
++        // (cpu-side fp16 cast on upload, device-only weight and dummy memory preference)
++        if (getenv("NCNN_FAKE_TYPE")) type = atoi(getenv("NCNN_FAKE_TYPE"));
+     }
+ 
+     // mali
+@@ -1727,6 +1730,11 @@ void GpuInfoPrivate::query_extension_properties()
+         }
+     }
+ 
++    // test only (hunt): NCNN_FAKE_NO_BF16_CM=1 hides native bf16 cooperative matrices, like Turing,
++    // so the fp16 cooperative matrix emulation of bf16 gemm (#7304) runs on newer gpus
++    if (getenv("NCNN_FAKE_NO_BF16_CM") && atoi(getenv("NCNN_FAKE_NO_BF16_CM")))
++        support_bf16_cooperative_matrix = false;
++
+     // query supported cooperative matrix maintenance1 types and operations
+     queryCooperativeMatrixSubProperties2EXT.clear();
+     queryCooperativeMatrixSubProperties2EXTSubgroupSizes.clear();
