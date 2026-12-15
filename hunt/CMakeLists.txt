@@ -103,3 +103,9 @@ if(NCNN_STRING)
     add_executable(netdiff probes/netdiff.cpp)
     target_link_libraries(netdiff PRIVATE hunt)
 endif()
+
+# per-layer vulkan time of whole models (Round 12 roofline); needs -DNCNN_BENCHMARK=ON
+if(NCNN_VULKAN AND NCNN_STRING AND NCNN_BENCHMARK)
+    add_executable(vkprof probes/vkprof.cpp)
+    target_link_libraries(vkprof PRIVATE hunt)
+endif()

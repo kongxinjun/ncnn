@@ -4,6 +4,7 @@
 #include "hunt.h"
 #include "poison.h"
 
+#include "benchmark.h"
 #include "cpu.h"
 #include "datareader.h"
 #include "layer_type.h"
@@ -1155,6 +1156,113 @@ static ncnn::Mat packed_shape(const ncnn::Mat& shape, const ncnn::Option& opt)
     return ncnn::Mat(shape.w, shape.h, shape.d, shape.c / elempack, (void*)0, elemsize, elempack);
 }
 
+GpuTiming g_gpu_timing = {0, 0, -1, -1, 0};
+
+static void record_gpu_inputs(const ncnn::Layer* op, const LayerData& d, const Config& cfg, const ncnn::Option& opt, ncnn::VulkanDevice* vkdev, ncnn::VkCompute& cmd, std::vector<ncnn::VkMat>& a_gpu)
+{
+    a_gpu.resize(d.inputs.size());
+    for (size_t i = 0; i < a_gpu.size(); i++)
+    {
+        const ncnn::Mat& a = d.inputs[i];
+        if (a.elemsize == 1u)
+        {
+            ncnn::Option o2 = opt;
+            o2.use_fp16_packed = o2.use_fp16_storage = o2.use_bf16_packed = o2.use_bf16_storage = false;
+            cmd.record_clone(a, a_gpu[i], o2);
+        }
+        else
+            cmd.record_upload(a, a_gpu[i], opt);
+        int ep = 1;
+        if (op->support_vulkan_packing && !(cfg.any_packing && op->support_vulkan_any_packing))
+            ep = elemcount_of(a) % 4 == 0 ? 4 : 1;
+        if (a_gpu[i].elempack != ep)
+        {
+            ncnn::VkMat p;
+            vkdev->convert_packing(a_gpu[i], p, ep, cmd, opt);
+            a_gpu[i] = p;
+        }
+    }
+}
+
+static int record_gpu_forward(const ncnn::Layer* op, std::vector<ncnn::VkMat>& a_gpu, std::vector<ncnn::VkMat>& d_gpu, int ntop, ncnn::VkCompute& cmd, const ncnn::Option& opt)
+{
+    if (op->one_blob_only)
+    {
+        if (a_gpu.size() != 1 || ntop != 1) return -1;
+        if (op->support_inplace)
+        {
+            int ret = op->forward_inplace(a_gpu[0], cmd, opt);
+            d_gpu[0] = a_gpu[0];
+            return ret;
+        }
+        return op->forward(a_gpu[0], d_gpu[0], cmd, opt);
+    }
+    if (op->support_inplace)
+    {
+        int ret = op->forward_inplace(a_gpu, cmd, opt);
+        d_gpu = a_gpu;
+        d_gpu.resize(ntop);
+        return ret;
+    }
+    return op->forward(a_gpu, d_gpu, cmd, opt);
+}
+
+// --time: the layer's forward recorded iters times back to back in one command buffer between two
+// timestamps (inputs uploaded before the first one), reps submits, median per forward; the wall
+// time of the same submits is kept as a fallback for drivers with coarse timestamps
+static void time_gpu_forward(const ncnn::Layer* op, const LayerData& d, const Config& cfg, const ncnn::Option& opt, ncnn::VulkanDevice* vkdev)
+{
+    GpuTiming& t = g_gpu_timing;
+    std::vector<double> gpu, wall;
+    for (int r = 0; r < t.reps + 1; r++)
+    {
+        ncnn::VkCompute cmd(vkdev);
+#if NCNN_BENCHMARK
+        const bool ts = cmd.create_query_pool(2) == 0;
+#else
+        const bool ts = false; // the query pool api is only built with NCNN_BENCHMARK
+#endif
+        std::vector<ncnn::VkMat> a_gpu;
+        record_gpu_inputs(op, d, cfg, opt, vkdev, cmd, a_gpu);
+        // inputs land before the first timestamp
+        cmd.submit_and_wait();
+        cmd.reset();
+#if NCNN_BENCHMARK
+        if (ts) cmd.record_write_timestamp(0);
+#endif
+        int ret = 0;
+        for (int i = 0; i < t.iters && ret == 0; i++)
+        {
+            std::vector<ncnn::VkMat> d_gpu(d.ntop);
+            ret = record_gpu_forward(op, a_gpu, d_gpu, d.ntop, cmd, opt);
+            if (i == 0 && !d_gpu.empty()) t.top_elempack = d_gpu[0].elempack;
+        }
+#if NCNN_BENCHMARK
+        if (ts) cmd.record_write_timestamp(1);
+#endif
+        double t0 = ncnn::get_current_time();
+        if (ret == 0) ret = cmd.submit_and_wait();
+        double t1 = ncnn::get_current_time();
+        if (ret != 0) return;
+        if (r == 0) continue; // warmup
+        wall.push_back((t1 - t0) * 1000.0 / t.iters);
+#if NCNN_BENCHMARK
+        if (ts)
+        {
+            std::vector<uint64_t> q(2);
+            if (cmd.get_query_pool_results(0, 2, q) == 0 && q[1] > q[0])
+                gpu.push_back((double)(q[1] - q[0]) * vkdev->info.timestamp_period() / 1000.0 / t.iters);
+        }
+#endif
+    }
+    std::sort(gpu.begin(), gpu.end());
+    std::sort(wall.begin(), wall.end());
+    t.gpu_us = gpu.empty() ? -1 : gpu[gpu.size() / 2];
+    t.wall_us = wall.empty() ? -1 : wall[wall.size() / 2];
+    t.gpu_min_us = gpu.empty() ? -1 : gpu[0];
+    t.gpu_max_us = gpu.empty() ? -1 : gpu[gpu.size() - 1];
+}
+
 int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int device, std::vector<ncnn::Mat>& out, std::string& err)
 {
     ncnn::Layer* op = ncnn::create_layer_vulkan(type.c_str());
@@ -1278,48 +1386,10 @@ int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int 
     out.resize(d.ntop);
     {
         ncnn::VkCompute cmd(vkdev);
-        std::vector<ncnn::VkMat> a_gpu(d.inputs.size());
-        for (size_t i = 0; i < a_gpu.size(); i++)
-        {
-            const ncnn::Mat& a = d.inputs[i];
-            if (a.elemsize == 1u)
-            {
-                ncnn::Option o2 = opt;
-                o2.use_fp16_packed = o2.use_fp16_storage = o2.use_bf16_packed = o2.use_bf16_storage = false;
-                cmd.record_clone(a, a_gpu[i], o2);
-            }
-            else
-                cmd.record_upload(a, a_gpu[i], opt);
-            int ep = 1;
-            if (op->support_vulkan_packing && !(cfg.any_packing && op->support_vulkan_any_packing))
-                ep = elemcount_of(a) % 4 == 0 ? 4 : 1;
-            if (a_gpu[i].elempack != ep)
-            {
-                ncnn::VkMat p;
-                vkdev->convert_packing(a_gpu[i], p, ep, cmd, opt);
-                a_gpu[i] = p;
-            }
-        }
+        std::vector<ncnn::VkMat> a_gpu;
+        record_gpu_inputs(op, d, cfg, opt, vkdev, cmd, a_gpu);
         std::vector<ncnn::VkMat> d_gpu(d.ntop);
-        if (op->one_blob_only)
-        {
-            if (a_gpu.size() != 1 || d.ntop != 1) ret = -1;
-            else if (op->support_inplace)
-            {
-                ret = op->forward_inplace(a_gpu[0], cmd, opt);
-                d_gpu[0] = a_gpu[0];
-            }
-            else
-                ret = op->forward(a_gpu[0], d_gpu[0], cmd, opt);
-        }
-        else if (op->support_inplace)
-        {
-            ret = op->forward_inplace(a_gpu, cmd, opt);
-            d_gpu = a_gpu;
-            d_gpu.resize(d.ntop);
-        }
-        else
-            ret = op->forward(a_gpu, d_gpu, cmd, opt);
+        ret = record_gpu_forward(op, a_gpu, d_gpu, d.ntop, cmd, opt);
         if (ret == 0)
         {
             // with fp16 / bf16 packed or storage every vulkan blob of a float layer is 16-bit;
@@ -1336,6 +1406,11 @@ int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int 
             ret = cmd.submit_and_wait();
         }
     }
+
+    g_gpu_timing.gpu_us = g_gpu_timing.wall_us = -1;
+    g_gpu_timing.top_elempack = 0;
+    if (ret == 0 && g_gpu_timing.iters > 0)
+        time_gpu_forward(op, d, cfg, opt, vkdev);
 
     op->destroy_pipeline(opt);
     delete op;

@@ -44,6 +44,7 @@ def main():
     known = load_known(known_path)
     runs = [a.split('=', 1) for a in sys.argv[4:]]
 
+    perf = []
     groups = collections.OrderedDict()   # (label, spec, cfg) -> stats
     crashes, vals, errs, known_hits = [], collections.Counter(), [], collections.Counter()
     headers = {}
@@ -61,6 +62,9 @@ def main():
             tag = f[0]
             if tag in ('CPU', 'GPU', 'BUILD'):
                 headers.setdefault(label, []).append(line)
+            elif tag in ('PEAK', 'SMI', 'NET'):
+                # vkpeak / vkprof results (Round 12): listed as they are, tools/roof.py does the rest
+                perf.append(line)
             elif tag == 'CASE':
                 last_case, last_run = line, ''
             elif tag == 'RUN':
@@ -136,6 +140,13 @@ def main():
                 junit.append(f'  <testcase classname={quoteattr("hunt." + spec)} name={quoteattr(name)}>{body}</testcase>')
 
     md = ['## hunt summary', '']
+    if perf:
+        md.append('### vkpeak / vkprof')
+        md.append('')
+        md.append('```')
+        md.extend(perf[:400])
+        md.append('```')
+        md.append('')
     for label, h in headers.items():
         md.append(f'- **{label}**: ' + ' | '.join(x.replace('\t', ' ') for x in h))
     md.append('')

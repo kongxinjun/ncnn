@@ -109,6 +109,20 @@ int run_cpu(const std::string& type, const LayerData& d, const Config& cfg, std:
 #if NCNN_VULKAN
 int run_gpu(const std::string& type, const LayerData& d, const Config& cfg, int device, std::vector<ncnn::Mat>& out, std::string& err);
 int pick_gpu(const std::string& want, std::string& desc); // want: index, "nvidia", "any"
+
+// run_gpu times the layer when iters > 0 (layersweep --time): forward recorded iters times
+// between two timestamps, reps submits after one warmup, median gpu / wall time per forward in us
+struct GpuTiming
+{
+    int iters;
+    int reps;
+    double gpu_us;
+    double wall_us;
+    int top_elempack;
+    double gpu_min_us;
+    double gpu_max_us;
+};
+extern GpuTiming g_gpu_timing;
 #endif
 
 // ------------------------------------------------------------ comparing

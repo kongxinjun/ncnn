@@ -24,6 +24,12 @@
 #   env=K=V;K=V                   environment for the probes, e.g. NCNN_FAKE_NO_BF16_CM=1 (patches/gpu_caps.patch)
 #   probe=vklife|llmdiff|netdiff  mode=probe runs hunt/probes/<probe> with probeargs=<args ';' separated>
 #   mwargs=<args>                 extra mwround args, ';' separated (e.g. --tight;nan;--repeat;3)
+#   prof=1                        build with NCNN_BENCHMARK=ON (gpu timestamps): layersweep --time
+#                                 (extra=--time;50,7) and probe=vkprof need it
+#   mode=vkpeak                   nihui/vkpeak at vkpeak_ref (default f37dab4c) built against this ncnn
+#                                 source, run vkpeak_runs times (default 3) on the NVIDIA GPU with
+#                                 nvidia-smi clocks / power / pstate logged every 500 ms;
+#                                 vkpeak_scen=<scenario list> limits the scenarios
 $ErrorActionPreference = 'Stop'
 function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { Write-Host "$($args[0]) failed ($LASTEXITCODE)"; exit $LASTEXITCODE } }
 function Arg($name, $default) { $v = [Environment]::GetEnvironmentVariable("WB_ARG_$name"); if ($v) { $v } else { $default } }
@@ -107,6 +113,67 @@ if ($mode -eq 'ctest') {
     exit 0
 }
 
+# ---------------------------------------------------------------- vkpeak
+# only vkpeak.cpp and its CMakeLists are downloaded; the ncnn it builds is this source tree
+# (a junction), so no submodule clone over the box's slow link
+if ($mode -eq 'vkpeak') {
+    $vref = Arg 'VKPEAK_REF' 'f37dab4c421781bf047face221dbaf6ae112a5e7'
+    $vdir = Join-Path $env:WB_CACHE "vkpeak-$($vref.Substring(0, 8))"
+    New-Item -ItemType Directory -Force $vdir | Out-Null
+    foreach ($f in 'vkpeak.cpp', 'CMakeLists.txt') {
+        $dst = Join-Path $vdir $f
+        if (-not (Test-Path $dst)) {
+            & curl.exe -fL --retry 3 --retry-all-errors --max-time 600 -o "$dst.part" "https://raw.githubusercontent.com/nihui/vkpeak/$vref/$f"
+            if ($LASTEXITCODE) { Remove-Item "$dst.part" -ErrorAction SilentlyContinue; Write-Host "could not download vkpeak $f"; exit 1 }
+            Move-Item "$dst.part" $dst
+        }
+    }
+    $link = Join-Path $vdir 'ncnn'
+    if (Test-Path $link) { (Get-Item $link).Delete() }
+    New-Item -ItemType Junction -Path $link -Target $src | Out-Null
+    $vbuild = Join-Path $src 'build-wb/vkpeak'
+    try {
+        Run cmake -S $vdir -B $vbuild -A x64
+        Run cmake --build $vbuild --config Release --parallel $env:WB_JOBS
+    } finally {
+        (Get-Item $link).Delete()
+    }
+    $exe = Join-Path $vbuild 'Release/vkpeak.exe'
+    # device index of the NVIDIA GPU in ncnn's order
+    $list = (& $exe 99 2>&1 | Out-String)
+    $dev = ([regex]::Match($list, '(?m)^(\d+) = .*NVIDIA')).Groups[1].Value
+    if (-not $dev) { Write-Host "no NVIDIA device in:`n$list"; exit 1 }
+    $runs = [int](Arg 'VKPEAK_RUNS' '3')
+    $scen = Arg 'VKPEAK_SCEN' ''
+    $lines = @()
+    for ($r = 1; $r -le $runs; $r++) {
+        $smi = Join-Path $raw "nvidia-smi-$r.csv"
+        $mon = Start-Process -FilePath 'nvidia-smi' -ArgumentList '--query-gpu=timestamp,clocks.sm,clocks.mem,power.draw,pstate,temperature.gpu,clocks_event_reasons.active', '--format=csv', '-lms', '500', '-f', $smi -NoNewWindow -PassThru
+        $vout = Join-Path $raw "vkpeak-$r.txt"
+        $vargs = @($dev) + $(if ($scen) { @($scen) } else { @() })
+        $p = Start-Process -FilePath $exe -ArgumentList $vargs -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $raw "vkpeak-$r.out.txt") -RedirectStandardError $vout
+        $null = $p.Handle
+        $rc = if ($p.WaitForExit($timeout * 1000)) { $p.ExitCode } else { $p.Kill(); 124 }
+        Stop-Process -Id $mon.Id -ErrorAction SilentlyContinue
+        Write-Host "vkpeak run $r rc=$rc"
+        Get-Content $vout | ForEach-Object { Write-Host "  $_" }
+        foreach ($l in (Get-Content $vout)) { if ($l -match '^(\S+)\s+=\s+([\d.]+)\s+(\S+)') { $lines += "PEAK`t$r`t$($Matches[1])`t$($Matches[2])`t$($Matches[3])" } }
+        $rows = @(Import-Csv $smi -ErrorAction SilentlyContinue)
+        if ($rows.Count) {
+            $sm = $rows | ForEach-Object { [double](($_.' clocks.current.sm [MHz]' -replace '[^\d.]', '')) } | Measure-Object -Minimum -Maximum -Average
+            $pw = $rows | ForEach-Object { [double](($_.' power.draw [W]' -replace '[^\d.]', '')) } | Measure-Object -Maximum -Average
+            $ps = ($rows | ForEach-Object { $_.' pstate'.Trim() } | Sort-Object -Unique) -join ','
+            $tr = ($rows | ForEach-Object { $_.' clocks_event_reasons.active'.Trim() } | Sort-Object -Unique) -join ','
+            $lines += "SMI`t$r`tsm_mhz=$([int]$sm.Minimum)..$([int]$sm.Maximum) avg=$([int]$sm.Average)`tpower_w=max $($pw.Maximum) avg $([math]::Round($pw.Average,1))`tpstate=$ps`tevents=$tr`tsamples=$($rows.Count)"
+        }
+    }
+    $f = Join-Path $raw 'msvc-vkpeak.txt'
+    ($lines + @("DONE`tvkpeak")) | Set-Content $f
+    $lines | ForEach-Object { Write-Host $_ }
+    Run python (Join-Path $hunt 'tools/report.py') (Join-Path $out 'summary.md') (Join-Path $out 'hunt.xml') (Join-Path $hunt 'known.txt') "msvc-vkpeak=$f"
+    exit 0
+}
+
 # ---------------------------------------------------------------- build
 $patched = @('src/cpu.cpp', 'src/allocator.h', 'src/allocator.cpp', 'src/gpu.cpp')
 git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp src/gpu.cpp | Out-Host
@@ -125,9 +192,12 @@ if ($env:WB_ARG_PATCH64) {
     if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp src/gpu.cpp; exit 1 }
     Write-Host "applied patch64 to: $($patched -join ' ')"
 }
+$prof = (Arg 'PROF' '0') -ne '0'
+$targets = @('layersweep', 'mwround', 'vklife', 'llmdiff', 'netdiff')
+if ($prof) { $build = Join-Path $src 'build-wb/hunt-msvc-prof'; $targets += 'vkprof' }
 try {
-    Run cmake -S $hunt -B $build -A x64 -DNCNN_VULKAN=ON -DHUNT_FUZZ=off
-    Run cmake --build $build --config Release --parallel $env:WB_JOBS --target layersweep mwround vklife llmdiff netdiff
+    Run cmake -S $hunt -B $build -A x64 -DNCNN_VULKAN=ON -DHUNT_FUZZ=off "-DNCNN_BENCHMARK=$(if ($prof) { 'ON' } else { 'OFF' })"
+    Run cmake --build $build --config Release --parallel $env:WB_JOBS --target @targets
 } finally {
     foreach ($f in $patched) { git -C $src checkout -- $f | Out-Host }
 }

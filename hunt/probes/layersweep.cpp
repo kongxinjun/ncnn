@@ -20,6 +20,10 @@
 //                               workspace / staging buffers); outputs must be bit identical, a
 //                               mismatch prints PFAIL with the count and first differing index
 //   --list                      print cases and exit
+//   --time N[,R]                gpu configs: also time the layer's forward, N forwards per command
+//                               buffer between two timestamps, R submits (default 5) after a warmup,
+//                               median per forward (needs NCNN_BENCHMARK for the timestamps, else
+//                               wall time only); prints TIME lines for tools/roof.py
 //
 // output: one line per (case, config), tab separated:
 //   ok|FAIL|ERR|skip <cfg> <case> nerr= maxabs= ulp= p99ulp= nonfin= [msg] [impl=]
@@ -149,6 +153,14 @@ int main(int argc, char** argv)
         else if (a == "--dump-cfg" && i + 1 < argc) dump_cfgs = "," + std::string(argv[++i]) + ",";
         else if (a == "--tol-scale" && i + 1 < argc) tol_scale = atof(argv[++i]);
         else if (a == "--list") list = true;
+#if NCNN_VULKAN
+        else if (a == "--time" && i + 1 < argc)
+        {
+            std::vector<std::string> v = hunt::split(argv[++i], ',');
+            hunt::g_gpu_timing.iters = atoi(v[0].c_str());
+            hunt::g_gpu_timing.reps = v.size() > 1 ? atoi(v[1].c_str()) : 5;
+        }
+#endif
         else if (a == "--poison" && i + 1 < argc)
         {
             std::vector<std::string> ps = hunt::split(argv[++i], ',');
@@ -505,6 +517,18 @@ int main(int argc, char** argv)
                 continue;
             }
             if (dump && (dump_cfgs.empty() || dump_cfgs.find("," + cfg.name + ",") != std::string::npos)) dump_out(dump, c.id + "|" + cfg.name, out);
+#if NCNN_VULKAN
+            if (cfg.gpu && hunt::g_gpu_timing.iters > 0 && hunt::g_gpu_timing.wall_us > 0)
+            {
+                std::string oshapes;
+                for (size_t i = 0; i < out.size(); i++) oshapes += (i ? ";" : "") + hunt::mat_shape_str(out[i]);
+                double wbytes = 0;
+                for (size_t i = 0; i < d.weights.size(); i++) wbytes += (double)d.weights[i].w * d.weights[i].h * d.weights[i].d * d.weights[i].c * d.weights[i].elemsize;
+                const hunt::GpuTiming& t = hunt::g_gpu_timing;
+                printf("TIME\t%s\t%s\tgpu_us=%.3f\twall_us=%.3f\tmin_us=%.3f\tmax_us=%.3f\tout=%s\twbytes=%.0f\tpack=%d\n", cfg.name.c_str(), c.id.c_str(), t.gpu_us, t.wall_us, t.gpu_min_us, t.gpu_max_us, oshapes.c_str(), wbytes, t.top_elempack);
+                fflush(stdout);
+            }
+#endif
 
             double in_absmax = 0;
             for (size_t i = 0; i < c.lo.size(); i++)
