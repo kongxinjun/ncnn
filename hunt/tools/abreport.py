@@ -7,8 +7,22 @@ pre = sys.argv[1]
 t = collections.defaultdict(lambda: collections.defaultdict(list))
 fails = collections.Counter()
 for path in sorted(glob.glob(pre + '.*.txt')):
+    if '.err.' in path:
+        continue
     side = path[len(pre) + 1:].split('.')[0]
     for line in open(path, errors='replace'):
+        # benchncnn_llm: "<model>  <prefill tok/s>  <decode tok/s>" -> ms per token
+        m = re.match(r'^\s*(\S+)\s+([\d.]+)\s+([\d.]+)\s*$', line)
+        if m and float(m.group(2)) > 0 and float(m.group(3)) > 0:
+            t[('llm', m.group(1) + ' prefill_ms_per_tok')][side].append(1000.0 / float(m.group(2)))
+            t[('llm', m.group(1) + ' decode_ms_per_tok')][side].append(1000.0 / float(m.group(3)))
+            continue
+        # benchncnn: "<model>  min = a  max = b  avg = c"
+        m = re.match(r'^\s*(\S+)\s+min =\s*([\d.]+)\s+max =\s*([\d.]+)\s+avg =\s*([\d.]+)', line)
+        if m:
+            t[('bench', m.group(1) + ' avg_ms')][side].append(float(m.group(4)))
+            t[('bench', m.group(1) + ' min_ms')][side].append(float(m.group(2)))
+            continue
         f = line.rstrip('\n').split('\t')
         if f[0] == 'TIME':
             kv = dict(x.split('=', 1) for x in f[3:])

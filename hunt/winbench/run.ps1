@@ -178,6 +178,69 @@ if ($mode -eq 'vkpeak') {
     exit 0
 }
 
+# ---------------------------------------------------------------- A/B
+if ($mode -eq 'ab') {
+    if (-not $env:WB_ARG_PATCH64) { Write-Host 'mode=ab needs patch64'; exit 1 }
+    $name = Arg 'PROBE' 'layersweep'
+    $rounds = [int](Arg 'ROUNDS' '5')
+    $fp = Join-Path $out 'applied.patch'
+    [IO.File]::WriteAllBytes($fp, [Convert]::FromBase64String($env:WB_ARG_PATCH64))
+    $fixFiles = @()
+    git -C $src apply --ignore-whitespace --numstat $fp | ForEach-Object { $fixFiles += ($_ -split "`t")[2] }
+    $huntFiles = @('src/cpu.cpp', 'src/allocator.h', 'src/allocator.cpp', 'src/gpu.cpp')
+    $exes = @{}
+    try {
+        foreach ($side in 'base', 'fix') {
+            git -C $src checkout -- @($huntFiles + $fixFiles) 2>$null | Out-Host
+            if ($side -eq 'fix') {
+                git -C $src apply --ignore-whitespace $fp | Out-Host
+                if ($LASTEXITCODE) { Write-Host 'patch64 does not apply'; exit 1 }
+            }
+            if ($name -like 'benchncnn*') {
+                $b = Join-Path $src "build-wb/ab-bench-$side"
+                Run cmake -S $src -B $b -A x64 -DNCNN_VULKAN=ON -DNCNN_BUILD_BENCHMARK=ON -DNCNN_BUILD_TESTS=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF
+                Run cmake --build $b --config Release --parallel $env:WB_JOBS --target $name
+                $exes[$side] = Join-Path $b "benchmark/Release/$name.exe"
+            } else {
+                foreach ($hp in 'cpu_mask', 'poison_malloc', 'gpu_caps') {
+                    git -C $src apply --ignore-whitespace (Join-Path $hunt "patches/$hp.patch") | Out-Host
+                    if ($LASTEXITCODE) { Write-Host "hunt/patches/$hp.patch does not apply on the $side side"; exit 1 }
+                }
+                $b = Join-Path $src "build-wb/ab-hunt-$side"
+                Run cmake -S $hunt -B $b -A x64 -DNCNN_VULKAN=ON -DHUNT_FUZZ=off -DNCNN_BENCHMARK=ON
+                Run cmake --build $b --config Release --parallel $env:WB_JOBS --target $name
+                $exes[$side] = Join-Path $b "Release/$name.exe"
+            }
+        }
+    } finally {
+        git -C $src checkout -- @($huntFiles + $fixFiles) 2>$null | Out-Host
+    }
+    $pa = @()
+    foreach ($t in @((Arg 'PROBEARGS' '') -split ';' | Where-Object { $_ })) {
+        if ($t -eq '@bench') { $pa += @(Get-ChildItem (Join-Path $src 'benchmark/models') -Filter *.param | Where-Object { $_.Name -notmatch 'int8|vgg16' } | ForEach-Object { $_.FullName }) }
+        elseif ($t -eq '@llmdec') { $pa += @(Get-ChildItem (Join-Path $src 'benchmark/models/llm') -Filter *_decoder.ncnn.param | ForEach-Object { $_.FullName }) }
+        else { $pa += $t }
+    }
+    $wd = if ($name -like 'benchncnn*') { Join-Path $src 'benchmark' } else { $src }
+    $labels = @()
+    for ($r = 1; $r -le $rounds; $r++) {
+        foreach ($side in 'base', 'fix') {
+            $f = Join-Path $raw "ab.$side.$r.txt"
+            $p = Start-Process -FilePath $exes[$side] -WorkingDirectory $wd -ArgumentList ($pa | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -NoNewWindow -PassThru -RedirectStandardOutput $f -RedirectStandardError (Join-Path $raw "ab.$side.$r.err.txt")
+            $null = $p.Handle
+            $rc = if ($p.WaitForExit($timeout * 1000)) { $p.ExitCode } else { $p.Kill(); 124 }
+            # benchncnn* print their table to stderr
+            if ($name -like 'benchncnn*') { Get-Content (Join-Path $raw "ab.$side.$r.err.txt") | Add-Content $f }
+            Add-Content $f "EXIT`t$name`trc=$rc"
+            Write-Host "round $r $side rc=$rc"
+        }
+    }
+    Run python (Join-Path $hunt 'tools/abreport.py') (Join-Path $raw 'ab') | Tee-Object (Join-Path $out 'ab.tsv')
+    $labels = @(Get-ChildItem $raw -Filter 'ab.fix.*.txt' | ForEach-Object { "ab-$($_.BaseName)=$($_.FullName)" })
+    Run python (Join-Path $hunt 'tools/report.py') (Join-Path $out 'summary.md') (Join-Path $out 'hunt.xml') (Join-Path $hunt 'known.txt') @labels
+    exit 0
+}
+
 # ---------------------------------------------------------------- build
 $patched = @('src/cpu.cpp', 'src/allocator.h', 'src/allocator.cpp', 'src/gpu.cpp')
 git -C $src checkout -- src/cpu.cpp src/allocator.h src/allocator.cpp src/gpu.cpp | Out-Host

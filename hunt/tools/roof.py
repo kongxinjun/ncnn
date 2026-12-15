@@ -14,8 +14,8 @@ the tested storage type (fp32 4 bytes; fp16 / bf16 2; int8 weights 1), so they a
 traffic of one forward, not what the kernel actually moves. Attainable = min(compute peak,
 intensity x bandwidth), with bandwidth = 2 x vkpeak copy-d2d (vkpeak counts a copied byte once,
 the memory sees a read and a write) and the compute peak of the arithmetic the config uses:
-fp32 vec4 (g32, g16s, gbf16), fp16 vec4 (g16sa), fp16 matrix when the layer is a GEMM-like one and
-the config allows cooperative matrices on a device that has them. fraction = achieved / attainable.
+fp32 vec4 (g32, g16s, gbf16), fp16 vec4 (g16sa), and for GEMM-like layers on configs that allow
+cooperative matrices the matrix peak of the accumulation type (see attainable()). fraction = achieved / attainable.
 """
 import collections
 import json
@@ -181,8 +181,18 @@ def cfg_info(cfg):
 def attainable(peaks, ty, cfg, flops, nbytes):
     sbytes, arith, cm = cfg_info(cfg)
     comp = peaks['fp16-vec4'] if arith == 'fp16' else peaks['fp32-vec4']
-    if cm and ty in MATRIX_OK and peaks.get('fp16-matrix', 0) > 0:
-        comp = max(comp, peaks['fp16-matrix'])
+    base = cfg.split('-')[0]
+    if cm and ty in MATRIX_OK and base not in ('g32', 'g32p0'):
+        # ncnn's cooperative matrix accumulates in afp: fp16 under fp16 arithmetic (vkpeak
+        # fp16-matrix), fp32 otherwise (no vkpeak scenario; bf16-matrix, also fp32 accumulation,
+        # is the proxy), bf16 storage uses bf16 matrices
+        if base.startswith('gbf16'):
+            mat = peaks.get('bf16-matrix', 0)
+        elif arith == 'fp16':
+            mat = peaks.get('fp16-matrix', 0)
+        else:
+            mat = peaks.get('bf16-matrix', 0) or peaks.get('fp16-matrix', 0) / 2
+        comp = max(comp, mat)
     bw = 2.0 * peaks['copy-d2d']  # GB/s
     ai = flops / nbytes if nbytes else 0
     att = min(comp, ai * bw)  # GFLOPS
