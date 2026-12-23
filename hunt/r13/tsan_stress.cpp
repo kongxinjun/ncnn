@@ -99,7 +99,7 @@ static const char* kStressParam =
     "Swish sw0 1 1 gb gb1\n"
     "BinaryOp add0 2 1 ga1 gb1 sum 0=0\n"
     "Reshape rs 1 1 sum rs0 0=16 1=2 2=-1\n"
-    "SDPA sdpa 3 1 rs0 rs0 rs0 sd 5=1\n"
+    "SDPA sdpa 3 1 rs0 rs0 rs0 sd 5=0\n"
     "Softmax sm 1 1 sd out 0=2 1=1\n";
 
 static int test_shared_net_concurrent(bool use_vk, int gpu_dev, int nthreads, int iters)

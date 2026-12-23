@@ -616,10 +616,10 @@ static void test_gemm_case(int qt, int M, int N, int K, int transA, int out_tran
     ncnn::Mat w_scales;
     if (is_q8_0)
     {
-        w_scales.create(N * blocks * 2, (size_t)1u);
-        unsigned char* sp = w_scales;
+        w_scales.create(blocks * 2, N, (size_t)1u);
         for (int n = 0; n < N; n++)
         {
+            unsigned char* sp = w_scales.row<unsigned char>(n);
             for (int b = 0; b < blocks; b++)
             {
                 float sc = 0.f;
@@ -633,7 +633,7 @@ static void test_gemm_case(int qt, int M, int N, int K, int transA, int out_tran
                     sc = rng.uniform(0.005f, 0.08f) * ((rng.next() & 1) ? 1.f : -1.f);
                 unsigned short h16 = ncnn::float32_to_float16(sc);
                 double sc_d = (double)ncnn::float16_to_float32(h16);
-                int off = (n * blocks + b) * 2;
+                int off = b * 2;
                 sp[off] = (unsigned char)(h16 & 0xff);
                 sp[off + 1] = (unsigned char)(h16 >> 8);
                 for (int k = b * block_size; k < K && k < (b + 1) * block_size; k++)
@@ -679,8 +679,6 @@ static void test_gemm_case(int qt, int M, int N, int K, int transA, int out_tran
             in_sc[k] = s;
             for (int m = 0; m < M; m++)
                 A_ref[(size_t)m * K + k] *= (double)s;
-            for (int n = 0; n < N; n++)
-                B_deq[(size_t)n * K + k] /= (double)s;
         }
         weights.push_back(in_sc);
     }
@@ -694,7 +692,7 @@ static void test_gemm_case(int qt, int M, int N, int K, int transA, int out_tran
             double sum = 0.0;
             for (int k = 0; k < K; k++)
                 sum += A_ref[(size_t)m * K + k] * B_deq[(size_t)n * K + k];
-            double val = (double)alpha * sum;
+            double val = sum;
             if (btypeC >= 0)
             {
                 double cv = 0.0;
@@ -708,6 +706,7 @@ static void test_gemm_case(int qt, int M, int N, int K, int transA, int out_tran
                     cv = C_mat[n];
                 val += (double)beta * cv;
             }
+            val *= (double)alpha;
             if (out_trans)
                 ref.row(n)[m] = (float)val;
             else

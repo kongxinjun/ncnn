@@ -68,7 +68,7 @@ struct Rng
     }
 };
 
-static void test_direct_modelbin()
+static void test_direct_modelbin(bool skip_neg_w)
 {
     const uint32_t tags[] = {
         0x00000000u,
@@ -93,6 +93,8 @@ static void test_direct_modelbin()
         {
             for (int w : widths)
             {
+                if (skip_neg_w && w < 0)
+                    continue;
                 // Allocate buffer with various truncation lengths
                 const size_t lens[] = {0, 1, 3, 4, 5, 7, 8, 16, 64, 256, 1100, 4200};
                 for (size_t len : lens)
@@ -148,7 +150,8 @@ static void test_direct_modelbin()
         (void)base_mb.load(100000, 100000, 3);
         (void)base_mb.load(1024, 1024, 1024, 1);
         (void)base_mb.load(1000, 1000, 1000, 1000, 1);
-        (void)base_mb.load(-5, 10, 1);
+        if (!skip_neg_w)
+            (void)base_mb.load(-5, 10, 1);
         (void)base_mb.load(0, 10, 1);
         (void)base_mb.load(10, 0, 1);
     }
@@ -347,13 +350,25 @@ static void test_truncated_layer_models()
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    bool skip_neg_w = false;
+    bool only_layers = false;
+    for (int i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "--skip-neg-w") == 0)
+            skip_neg_w = true;
+        else if (strcmp(argv[i], "--only-layers") == 0)
+            only_layers = true;
+    }
     printf("START\tmodelbin_fuzz\n");
     fflush(stdout);
-    test_direct_modelbin();
-    printf("OK\tdirect_modelbin\n");
-    fflush(stdout);
+    if (!only_layers)
+    {
+        test_direct_modelbin(skip_neg_w);
+        printf("OK\tdirect_modelbin\n");
+        fflush(stdout);
+    }
     test_truncated_layer_models();
     printf("DONE\tmodelbin_fuzz\n");
     return 0;

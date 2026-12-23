@@ -204,9 +204,8 @@ static void run_graph_suite(const char* name, const std::string& param, const st
             st.err++;
             return;
         }
-        if (!bin.empty())
         {
-            MemDataReader dr(bin.data(), bin.size());
+            MemDataReader dr(bin.empty() ? 0 : bin.data(), bin.size());
             if (net.load_model(dr) != 0)
             {
                 printf("ERR\t%s\t%s\tload_model failed\n", cfgs[ci].name.c_str(), name);
@@ -297,7 +296,7 @@ static void test_elempack_transition_dag(const std::vector<GraphCfg>& cfgs, int 
             "7767517\n9 12\n"
             "Input in 0 1 x\n"
             "Permute p0 1 1 x p0_out 0=1\n"
-            "Slice sl0 1 2 p0_out sl_a sl_b -23300=2,2,2 1=0\n"
+            "Slice sl0 1 2 p0_out sl_a sl_b -23300=2,-233,-233 1=0\n"
             "Concat cat0 2 1 sl_b sl_a cat_out 0=0\n"
             "Padding pad0 1 1 cat_out pad_out 0=1 1=1 2=1 3=1 4=0 5=0.25\n"
             "Permute p1 1 1 pad_out p1_out 0=2\n"
@@ -587,6 +586,10 @@ static void test_extractor_reuse(const std::vector<GraphCfg>& cfgs, int gpu_dev,
             net.set_vulkan_device(gpu_dev);
 #endif
         net.load_param_mem(param.c_str());
+        {
+            MemDataReader empty_dr(0, 0);
+            net.load_model(empty_dr);
+        }
 
         // Reuse the SAME Extractor across 5 different shapes, binding the SAME Mat to both inputs!
         ncnn::Extractor ex = net.create_extractor();

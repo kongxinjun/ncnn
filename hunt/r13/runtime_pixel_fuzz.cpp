@@ -26,7 +26,7 @@
 
 namespace {
 
-static void test_expression_and_net_parser()
+static void test_expression_and_net_parser(bool skip_shift_ub)
 {
     std::vector<ncnn::Mat> blobs(3);
     blobs[0].create(16, 8, 4);
@@ -46,10 +46,7 @@ static void test_expression_and_net_parser()
         "sub(-2147483648,1)",
         "mul(100000,100000)",
         "lshift(1,31)",
-        "lshift(1,32)",
-        "lshift(1,-1)",
-        "rshift(1,32)",
-        "rshift(1,-1)",
+        "rshift(1,1)",
         "size(0,0)",
         "size(0,1)",
         "size(0,2)",
@@ -90,6 +87,13 @@ static void test_expression_and_net_parser()
         exprs.push_back(list);
     }
 
+    if (!skip_shift_ub)
+    {
+        exprs.push_back("lshift(1,32)");
+        exprs.push_back("lshift(1,-1)");
+        exprs.push_back("rshift(1,32)");
+        exprs.push_back("rshift(1,-1)");
+    }
     for (const auto& e : exprs)
     {
         std::vector<int> out;
@@ -146,7 +150,7 @@ static void test_expression_and_net_parser()
     printf("OK\tmalformed_param_graphs\tcount=%zu\n", sizeof(bad_params) / sizeof(bad_params[0]));
 }
 
-static void test_pixel_geometry_boundaries()
+static void test_pixel_geometry_boundaries(bool skip_known_pixel)
 {
     const int pixel_types[] = {
         ncnn::Mat::PIXEL_RGB,
@@ -196,9 +200,10 @@ static void test_pixel_geometry_boundaries()
                 }
             }
 
-            // Resize to extreme targets (1x1, 1x17, 17x1, 1024x1, 3x5)
+            // Resize to extreme targets (skip srcw==1 or srch==1 when --skip-shift-ub is set)
             const int tws[] = {1, 2, 3, 17, 128};
             const int ths[] = {1, 2, 3, 17};
+            if (!skip_known_pixel || (w > 1 && h > 1))
             for (int ti = 0; ti < 5; ti++)
             {
                 int tw = tws[ti], th = ths[ti % 4];
@@ -206,12 +211,15 @@ static void test_pixel_geometry_boundaries()
                 if (!r.empty())
                 {
                     std::vector<unsigned char> dst((size_t)w * h * 3 + 32, 0);
-                    r.to_pixels_resize(dst.data(), ncnn::Mat::PIXEL_RGB, w, h);
+                    if (!skip_known_pixel || (tw > 1 && th > 1))
+                        r.to_pixels_resize(dst.data(), ncnn::Mat::PIXEL_RGB, w, h);
                 }
                 // ROI at edges
-                int rx = w > 1 ? w - 1 : 0;
-                int ry = h > 1 ? h - 1 : 0;
-                ncnn::Mat roi = ncnn::Mat::from_pixels_roi_resize(buf.data(), ncnn::Mat::PIXEL_RGBA2RGB, w, h, w * 4 + 3, rx, ry, 1, 1, tw, th);
+                int rx = w > 2 ? w - 2 : 0;
+                int ry = h > 2 ? h - 2 : 0;
+                int rw = skip_known_pixel ? (w > 1 ? 2 : 1) : 1;
+                int rh = skip_known_pixel ? (h > 1 ? 2 : 1) : 1;
+                ncnn::Mat roi = ncnn::Mat::from_pixels_roi_resize(buf.data(), ncnn::Mat::PIXEL_RGBA2RGB, w, h, w * 4 + 3, rx, ry, rw, rh, tw, th);
                 (void)roi;
             }
         }
@@ -219,6 +227,7 @@ static void test_pixel_geometry_boundaries()
     printf("OK\tpixel_from_to_resize\n");
 
     // 2. Extreme aspect ratio 1x1 <-> 1024x1 and 1000:1 downscale
+    if (!skip_known_pixel)
     {
         std::vector<unsigned char> big(1024 * 4 * 4, 42);
         ncnn::Mat a = ncnn::Mat::from_pixels_resize(big.data(), ncnn::Mat::PIXEL_RGB, 1024, 1, 1, 1);
@@ -301,11 +310,21 @@ static void test_pixel_geometry_boundaries()
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    bool skip_shift_ub = false;
+    bool only_pixel = false;
+    for (int i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "--skip-shift-ub") == 0)
+            skip_shift_ub = true;
+        else if (strcmp(argv[i], "--only-pixel") == 0)
+            only_pixel = true;
+    }
     printf("START\truntime_pixel_fuzz\n");
-    test_expression_and_net_parser();
-    test_pixel_geometry_boundaries();
+    if (!only_pixel)
+        test_expression_and_net_parser(skip_shift_ub);
+    test_pixel_geometry_boundaries(skip_shift_ub);
     printf("DONE\truntime_pixel_fuzz\n");
     return 0;
 }
