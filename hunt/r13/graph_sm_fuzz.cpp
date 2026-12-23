@@ -433,27 +433,29 @@ static void test_llm_kv_state_machine(bool use_q8_0, const std::vector<GraphCfg>
     // wait: add reshape + o_proj -> adjust layer/blob counts cleanly
     std::string param =
         "7767517\n"
-        "22 28\n"
+        "24 32\n"
         "Input in_x 0 1 x\n"
         "Input in_cos 0 1 cos\n"
         "Input in_sin 0 1 sin\n"
         "Input in_kc 0 1 kc_in\n"
         "Input in_vc 0 1 vc_in\n"
+        "Split sp_cos 1 2 cos cos0 cos1\n"
+        "Split sp_sin 1 2 sin sin0 sin1\n"
         "RMSNorm rn 1 1 x xn 0=64 1=1e-5 2=1\n"
         "Split sp 1 3 xn xn0 xn1 xn2\n"
         "Gemm gq 1 1 xn0 q0 3=1 5=1 8=64 9=64" + qterm + "\n"
         "Gemm gk 1 1 xn1 k0 3=1 5=1 8=32 9=64" + qterm + "\n"
         "Gemm gv 1 1 xn2 v0 3=1 5=1 8=32 9=64" + qterm + "\n"
         "Reshape rq 1 1 q0 q1 0=16 1=4 2=-1\n"
-        "Permute pq 1 1 q1 q2 0=1\n"
+        "Permute pq 1 1 q1 q2 0=2\n"
         "Reshape rk 1 1 k0 k1 0=16 1=2 2=-1\n"
-        "Permute pk 1 1 k1 k2 0=1\n"
+        "Permute pk 1 1 k1 k2 0=2\n"
         "Reshape rv 1 1 v0 v1 0=16 1=2 2=-1\n"
-        "Permute pv 1 1 v1 v2 0=1\n"
-        "RotaryEmbed rope_q 3 1 q2 cos sin q_rot 0=0\n"
-        "RotaryEmbed rope_k 3 1 k2 cos sin k_rot 0=0\n"
+        "Permute pv 1 1 v1 v2 0=2\n"
+        "RotaryEmbed rope_q 3 1 q2 cos0 sin0 q_rot 0=0\n"
+        "RotaryEmbed rope_k 3 1 k2 cos1 sin1 k_rot 0=0\n"
         "SDPA sdpa 5 3 q_rot k_rot v2 kc_in vc_in attn_out kc_out vc_out 5=0 6=1 7=1\n"
-        "Permute po 1 1 attn_out ao1 0=1\n"
+        "Permute po 1 1 attn_out ao1 0=2\n"
         "Reshape ro 1 1 ao1 ao2 0=64 1=-1\n"
         "Gemm go 1 1 ao2 y 3=1 5=1 8=64 9=64" + qterm + "\n";
 
@@ -482,6 +484,10 @@ static void test_llm_kv_state_machine(bool use_q8_0, const std::vector<GraphCfg>
         pos += L;
     }
 
+    // Pre-generate initial 1-token KV cache so all configs start from the exact same state
+    ncnn::Mat kc_init = make_mat(HD, 1, KVH, rng, -0.3f, 0.3f);
+    ncnn::Mat vc_init = make_mat(HD, 1, KVH, rng, -0.3f, 0.3f);
+
     std::vector<ncnn::Mat> ref_y(nsteps), ref_kc(nsteps), ref_vc(nsteps);
 
     for (size_t ci = 0; ci < cfgs.size(); ci++)
@@ -507,8 +513,8 @@ static void test_llm_kv_state_machine(bool use_q8_0, const std::vector<GraphCfg>
         }
 
         // Start with 1-token initial KV cache
-        ncnn::Mat kc = make_mat(HD, 1, KVH, rng, -0.3f, 0.3f);
-        ncnn::Mat vc = make_mat(HD, 1, KVH, rng, -0.3f, 0.3f);
+        ncnn::Mat kc = kc_init.clone();
+        ncnn::Mat vc = vc_init.clone();
 
         for (int s = 0; s < nsteps; s++)
         {
