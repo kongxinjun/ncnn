@@ -1,0 +1,43 @@
+diff --git a/src/cpu.cpp b/src/cpu.cpp
+index e693947..b6dcca8 100644
+--- a/src/cpu.cpp
++++ b/src/cpu.cpp
+@@ -2288,6 +2288,29 @@ static void initialize_global_cpu_info()
+     g_cpu_support_x86_avx512_vnni = get_cpu_support_x86_avx512_vnni();
+     g_cpu_support_x86_avx512_bf16 = get_cpu_support_x86_avx512_bf16();
+     g_cpu_support_x86_avx512_fp16 = get_cpu_support_x86_avx512_fp16();
++    {
++        // test only (win-bench realw): NCNN_CPU_MASK=a,b,... hides x86 features to emulate older cpus
++        // tokens: avx avx2 fma f16c avxvnni avxneconvert avx512 avx512vnni avx512bf16 avx512fp16
++        // hiding a feature also hides everything that builds on it
++        const char* mask = getenv("NCNN_CPU_MASK");
++        if (mask)
++        {
++            char m[256];
++            snprintf(m, sizeof(m), ",%s,", mask);
++            const bool avx = strstr(m, ",avx,") != 0;
++            const bool avx2 = avx || strstr(m, ",avx2,") || strstr(m, ",fma,");
++            const bool avx512 = avx2 || strstr(m, ",avx512,");
++            if (avx) g_cpu_support_x86_avx = g_cpu_support_x86_fma4 = g_cpu_support_x86_xop = g_cpu_support_x86_f16c = 0;
++            if (avx2) g_cpu_support_x86_avx2 = g_cpu_support_x86_fma = 0;
++            if (strstr(m, ",f16c,")) g_cpu_support_x86_f16c = 0;
++            if (avx2 || strstr(m, ",avxvnni,")) g_cpu_support_x86_avx_vnni = g_cpu_support_x86_avx_vnni_int8 = g_cpu_support_x86_avx_vnni_int16 = 0;
++            if (avx2 || strstr(m, ",avxneconvert,")) g_cpu_support_x86_avx_ne_convert = 0;
++            if (avx512) g_cpu_support_x86_avx512 = 0;
++            if (avx512 || strstr(m, ",avx512vnni,")) g_cpu_support_x86_avx512_vnni = 0;
++            if (avx512 || strstr(m, ",avx512bf16,")) g_cpu_support_x86_avx512_bf16 = 0;
++            if (avx512 || strstr(m, ",avx512fp16,")) g_cpu_support_x86_avx512_fp16 = 0;
++        }
++    }
+ #endif // defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
+ 
+ #if defined __ANDROID__ || defined __linux__
+@@ -2301,6 +2324,8 @@ static void initialize_global_cpu_info()
+ #endif // defined __ANDROID__ || defined __linux__
+ 
+     g_cpu_level2_cachesize = get_cpu_level2_cachesize();
++    // test only (win-bench realw): NCNN_FAKE_L2=<bytes> emulates a smaller L2
++    if (getenv("NCNN_FAKE_L2")) g_cpu_level2_cachesize = atoi(getenv("NCNN_FAKE_L2"));
+     g_cpu_level3_cachesize = get_cpu_level3_cachesize();
+ 
+ #if defined __ANDROID__ || defined __linux__

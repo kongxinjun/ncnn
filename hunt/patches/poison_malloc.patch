@@ -1,0 +1,44 @@
+diff --git a/src/allocator.cpp b/src/allocator.cpp
+index 554b9395..c57f2809 100644
+--- a/src/allocator.cpp
++++ b/src/allocator.cpp
+@@ -12,6 +12,8 @@
+ 
+ namespace ncnn {
+ 
++void (*g_hunt_poison_fill)(void* ptr, size_t size) = 0;
++
+ Allocator::~Allocator()
+ {
+ }
+diff --git a/src/allocator.h b/src/allocator.h
+index 68e07119..ef367e5b 100644
+--- a/src/allocator.h
++++ b/src/allocator.h
+@@ -53,7 +53,7 @@ static NCNN_FORCEINLINE size_t alignSize(size_t sz, int n)
+     return (sz + n - 1) & -n;
+ }
+ 
+-static NCNN_FORCEINLINE void* fastMalloc(size_t size)
++static NCNN_FORCEINLINE void* fastMalloc_hunt_raw(size_t size)
+ {
+ #if _MSC_VER
+     return _aligned_malloc(size + NCNN_MALLOC_OVERREAD, NCNN_MALLOC_ALIGN);
+@@ -74,6 +74,17 @@ static NCNN_FORCEINLINE void* fastMalloc(size_t size)
+ #endif
+ }
+ 
++// test only (hunt poison): fills every fresh fastMalloc block, overread tail included
++NCNN_EXPORT extern void (*g_hunt_poison_fill)(void* ptr, size_t size);
++
++static NCNN_FORCEINLINE void* fastMalloc(size_t size)
++{
++    void* ptr = fastMalloc_hunt_raw(size);
++    if (ptr && g_hunt_poison_fill)
++        g_hunt_poison_fill(ptr, size + NCNN_MALLOC_OVERREAD);
++    return ptr;
++}
++
+ static NCNN_FORCEINLINE void fastFree(void* ptr)
+ {
+     if (ptr)

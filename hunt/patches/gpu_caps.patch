@@ -1,0 +1,65 @@
+diff --git a/src/gpu.cpp b/src/gpu.cpp
+index 996c58ab..afe3030e 100644
+--- a/src/gpu.cpp
++++ b/src/gpu.cpp
+@@ -508,6 +508,18 @@ void GpuInfoPrivate::query_properties()
+             type = 2;
+         if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+             type = 3;
++        // test only (hunt): NCNN_FAKE_TYPE=0 makes an integrated gpu take the discrete gpu paths
++        // (cpu-side fp16 cast on upload, device-only weight and dummy memory preference)
++        if (getenv("NCNN_FAKE_TYPE")) type = atoi(getenv("NCNN_FAKE_TYPE"));
++    }
++
++    // test only (hunt): NCNN_FAKE_MAX_WG_COUNT=N lowers maxComputeWorkGroupCount in every dimension
++    // to N (never raises it), so the virtualized / linear dispatch paths run on small blobs
++    if (getenv("NCNN_FAKE_MAX_WG_COUNT"))
++    {
++        const uint32_t n = (uint32_t)atoi(getenv("NCNN_FAKE_MAX_WG_COUNT"));
++        for (int k = 0; k < 3; k++)
++            if (n > 0 && n < physicalDeviceProperties.limits.maxComputeWorkGroupCount[k]) physicalDeviceProperties.limits.maxComputeWorkGroupCount[k] = n;
+     }
+ 
+     // mali
+@@ -1396,6 +1408,13 @@ void GpuInfoPrivate::evaluate_rough_score()
+ 
+ void GpuInfoPrivate::resolve_prefer_shader_local_memory()
+ {
++    // test only (hunt): NCNN_FAKE_PREFER_SLM=0/1 overrides the heuristic (mobile gpu paths on a dgpu)
++    if (getenv("NCNN_FAKE_PREFER_SLM"))
++    {
++        prefer_shader_local_memory = atoi(getenv("NCNN_FAKE_PREFER_SLM")) != 0;
++        return;
++    }
++
+     prefer_shader_local_memory = false;
+ 
+     if (physicalDeviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+@@ -1559,6 +1578,15 @@ void GpuInfoPrivate::query_extension_properties()
+ 
+         vkGetPhysicalDeviceProperties2KHR(physicalDevice, &queryProperties);
+ 
++        // test only (hunt): NCNN_FAKE_INT8DOT_ACCEL=1 marks packed 4x8 signed / unsigned dot products as
++        // accelerated, so the int8 shaders use dotPacked4x8EXT where the driver says it is emulated
++        if (getenv("NCNN_FAKE_INT8DOT_ACCEL") && atoi(getenv("NCNN_FAKE_INT8DOT_ACCEL")))
++        {
++            queryShaderIntegerDotProductProperties.integerDotProduct4x8BitPackedSignedAccelerated = VK_TRUE;
++            queryShaderIntegerDotProductProperties.integerDotProduct4x8BitPackedUnsignedAccelerated = VK_TRUE;
++            queryShaderIntegerDotProductProperties.integerDotProduct4x8BitPackedMixedSignednessAccelerated = VK_TRUE;
++        }
++
+         // append subgroup rotate
+         if (support_VK_KHR_shader_subgroup_rotate)
+         {
+@@ -1727,6 +1755,11 @@ void GpuInfoPrivate::query_extension_properties()
+         }
+     }
+ 
++    // test only (hunt): NCNN_FAKE_NO_BF16_CM=1 hides native bf16 cooperative matrices, like Turing,
++    // so the fp16 cooperative matrix emulation of bf16 gemm (#7304) runs on newer gpus
++    if (getenv("NCNN_FAKE_NO_BF16_CM") && atoi(getenv("NCNN_FAKE_NO_BF16_CM")))
++        support_bf16_cooperative_matrix = false;
++
+     // query supported cooperative matrix maintenance1 types and operations
+     queryCooperativeMatrixSubProperties2EXT.clear();
+     queryCooperativeMatrixSubProperties2EXTSubgroupSizes.clear();
