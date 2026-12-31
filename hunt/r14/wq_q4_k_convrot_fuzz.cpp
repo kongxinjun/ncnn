@@ -533,10 +533,31 @@ static int run_layer_cfg(const char* type, const ncnn::ParamDict& pd, const std:
     opt.blob_allocator = &palloc;
     opt.workspace_allocator = &palloc;
 
-    if (cfg.gpu && !op->support_vulkan)
+    if (cfg.gpu)
     {
-        delete op;
-        return 233; // unsupported on vulkan
+#if NCNN_VULKAN
+        const ncnn::GpuInfo& info = vkdev->info;
+        if (!info.support_fp16_packed()) opt.use_fp16_packed = false;
+        if (!info.support_fp16_storage()) opt.use_fp16_storage = false;
+        if (!info.support_fp16_arithmetic()) opt.use_fp16_arithmetic = false;
+        if (!info.support_bf16_packed()) opt.use_bf16_packed = false;
+        if (!info.support_bf16_storage()) opt.use_bf16_storage = false;
+        if (!info.support_cooperative_matrix()) opt.use_cooperative_matrix = false;
+        if (!info.support_subgroup_ops()) opt.use_subgroup_ops = false;
+        if ((cfg.opt.use_fp16_storage && !opt.use_fp16_storage)
+                || (cfg.opt.use_fp16_arithmetic && !opt.use_fp16_arithmetic)
+                || (cfg.opt.use_bf16_storage && !opt.use_bf16_storage)
+                || (cfg.opt.use_bf16_packed && !opt.use_bf16_packed))
+        {
+            delete op;
+            return 233;
+        }
+#endif
+        if (!op->support_vulkan)
+        {
+            delete op;
+            return 233;
+        }
     }
 
     r = op->create_pipeline(opt);
@@ -554,15 +575,25 @@ static int run_layer_cfg(const char* type, const ncnn::ParamDict& pd, const std:
         {
             ncnn::Mat m = inputs[i].clone();
             if (opt.use_fp16_storage && op->support_fp16_storage && m.elemsize == 4u)
-                ncnn::cast_float32_to_float16(m, m, opt);
+            {
+                ncnn::Mat tmp;
+                ncnn::cast_float32_to_float16(m, tmp, opt);
+                m = tmp;
+            }
             else if (opt.use_bf16_storage && op->support_bf16_storage && m.elemsize == 4u)
-                ncnn::cast_float32_to_bfloat16(m, m, opt);
+            {
+                ncnn::Mat tmp;
+                ncnn::cast_float32_to_bfloat16(m, tmp, opt);
+                m = tmp;
+            }
             if (opt.use_packing_layout && op->support_packing && m.dims >= 2)
             {
                 int elempack = 1;
                 if (m.dims == 2)
                     elempack = m.h % 4 == 0 ? 4 : 1;
-                ncnn::convert_packing(m, m, elempack, opt);
+                ncnn::Mat tmp;
+                ncnn::convert_packing(m, tmp, elempack, opt);
+                m = tmp;
             }
             ins[i] = m;
         }
@@ -580,7 +611,11 @@ static int run_layer_cfg(const char* type, const ncnn::ParamDict& pd, const std:
         if (r == 0)
         {
             if (raw_out.elempack > 1)
-                ncnn::convert_packing(raw_out, raw_out, 1, opt);
+            {
+                ncnn::Mat tmp;
+                ncnn::convert_packing(raw_out, tmp, 1, opt);
+                raw_out = tmp;
+            }
             if (raw_out.elemsize == 2u)
             {
                 if (opt.use_fp16_storage && op->support_fp16_storage)
@@ -619,12 +654,7 @@ static int run_layer_cfg(const char* type, const ncnn::ParamDict& pd, const std:
             ncnn::VkCompute cmd(vkdev);
             for (size_t i = 0; i < inputs.size(); i++)
             {
-                ncnn::Mat m = inputs[i].clone();
-                if (opt.use_fp16_storage && op->support_fp16_storage && m.elemsize == 4u)
-                    ncnn::cast_float32_to_float16(m, m, opt);
-                else if (opt.use_bf16_storage && op->support_bf16_storage && m.elemsize == 4u)
-                    ncnn::cast_float32_to_bfloat16(m, m, opt);
-                cmd.record_upload(m, gpu_ins[i], opt);
+                cmd.record_upload(inputs[i], gpu_ins[i], opt);
             }
             if (op->one_blob_only)
                 r = op->forward(gpu_ins[0], gpu_tops[0], cmd, opt);
@@ -639,20 +669,12 @@ static int run_layer_cfg(const char* type, const ncnn::ParamDict& pd, const std:
         if (r == 0)
         {
             if (raw_out.elempack > 1)
-                ncnn::convert_packing(raw_out, raw_out, 1, opt);
-            if (raw_out.elemsize == 2u)
             {
-                if (opt.use_fp16_storage && op->support_fp16_storage)
-                    ncnn::cast_float16_to_float32(raw_out, out, opt);
-                else if (opt.use_bf16_storage && op->support_bf16_storage)
-                    ncnn::cast_bfloat16_to_float32(raw_out, out, opt);
-                else
-                    out = raw_out.clone();
+                ncnn::Mat tmp;
+                ncnn::convert_packing(raw_out, tmp, 1, opt);
+                raw_out = tmp;
             }
-            else
-            {
-                out = raw_out.clone();
-            }
+            out = raw_out.clone();
         }
 
         gpu_ins.clear();
@@ -671,11 +693,21 @@ static int run_layer_cfg(const char* type, const ncnn::ParamDict& pd, const std:
 
 static bool has_nonfinite(const ncnn::Mat& m)
 {
-    const float* p = m;
-    for (size_t i = 0; i < m.total(); i++)
+    for (int q = 0; q < m.c; q++)
     {
-        if (!isfinite(p[i]))
-            return true;
+        const ncnn::Mat ch = m.channel(q);
+        for (int z = 0; z < ch.d; z++)
+        {
+            for (int y = 0; y < ch.h; y++)
+            {
+                const float* p = ch.depth(z).row(y);
+                for (int x = 0; x < ch.w; x++)
+                {
+                    if (!isfinite(p[x]))
+                        return true;
+                }
+            }
+        }
     }
     return false;
 }
@@ -690,30 +722,54 @@ static void check_diff(const ncnn::Mat& out, const ncnn::Mat& ref, double& max_a
         return;
 
     double ref_max = 0.0;
-    for (size_t i = 0; i < ref.total(); i++)
+    for (int q = 0; q < ref.c; q++)
     {
-        double rv = fabs((double)((const float*)ref)[i]);
-        if (isfinite(rv) && rv > ref_max)
-            ref_max = rv;
+        const ncnn::Mat rch = ref.channel(q);
+        for (int z = 0; z < rch.d; z++)
+        {
+            for (int y = 0; y < rch.h; y++)
+            {
+                const float* rp = rch.depth(z).row(y);
+                for (int x = 0; x < rch.w; x++)
+                {
+                    double rv = fabs((double)rp[x]);
+                    if (isfinite(rv) && rv > ref_max)
+                        ref_max = rv;
+                }
+            }
+        }
     }
     double denom_floor = std::max(ref_max * 1e-3, 1e-6);
-    for (size_t i = 0; i < ref.total(); i++)
+    for (int q = 0; q < ref.c; q++)
     {
-        float ov = ((const float*)out)[i];
-        float rv = ((const float*)ref)[i];
-        if (!isfinite(ov) && isfinite(rv))
+        const ncnn::Mat och = out.channel(q);
+        const ncnn::Mat rch = ref.channel(q);
+        for (int z = 0; z < rch.d; z++)
         {
-            nonfinite++;
-            continue;
+            for (int y = 0; y < rch.h; y++)
+            {
+                const float* op = och.depth(z).row(y);
+                const float* rp = rch.depth(z).row(y);
+                for (int x = 0; x < rch.w; x++)
+                {
+                    float ov = op[x];
+                    float rv = rp[x];
+                    if (!isfinite(ov) && isfinite(rv))
+                    {
+                        nonfinite++;
+                        continue;
+                    }
+                    if (!isfinite(ov) && !isfinite(rv))
+                        continue;
+                    double d = fabs((double)ov - (double)rv);
+                    if (d > max_abs)
+                        max_abs = d;
+                    double rel = d / (fabs((double)rv) + denom_floor);
+                    if (rel > max_rel)
+                        max_rel = rel;
+                }
+            }
         }
-        if (!isfinite(ov) && !isfinite(rv))
-            continue;
-        double d = fabs((double)ov - (double)rv);
-        if (d > max_abs)
-            max_abs = d;
-        double rel = d / (fabs((double)rv) + denom_floor);
-        if (rel > max_rel)
-            max_rel = rel;
     }
 }
 
