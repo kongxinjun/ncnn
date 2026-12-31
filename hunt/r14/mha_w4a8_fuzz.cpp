@@ -274,14 +274,21 @@ static int test_mha_case(const MhaCase& tc, uint64_t seed, bool run_gpu, int gpu
         if (op->create_pipeline(opt) != 0) { delete op; return -4; }
 
         int r = 0;
-        tops.resize(ntops);
+        std::vector<ncnn::Mat> raw_tops(ntops);
         if (!gpu)
         {
-            r = op->forward(inputs, tops, opt);
+            r = op->forward(inputs, raw_tops, opt);
+            if (r == 0)
+            {
+                tops.resize(ntops);
+                for (int t = 0; t < ntops; t++)
+                    tops[t] = raw_tops[t].clone();
+            }
         }
 #if NCNN_VULKAN
         else
         {
+            tops.resize(ntops);
             ncnn::VkAllocator* bva = vkdev->acquire_blob_allocator();
             ncnn::VkAllocator* sva = vkdev->acquire_staging_allocator();
             opt.blob_vkallocator = bva;

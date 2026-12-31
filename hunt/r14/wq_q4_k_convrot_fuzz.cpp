@@ -624,10 +624,13 @@ static int run_layer_cfg(const char* type, const ncnn::ParamDict& pd, const std:
             }
             if (raw_out.elemsize == 2u)
             {
+                ncnn::Option cast_opt = opt;
+                cast_opt.blob_allocator = 0;
+                cast_opt.workspace_allocator = 0;
                 if (opt.use_fp16_storage && op->support_fp16_storage)
-                    ncnn::cast_float16_to_float32(raw_out, out, opt);
+                    ncnn::cast_float16_to_float32(raw_out, out, cast_opt);
                 else if (opt.use_bf16_storage && op->support_bf16_storage)
-                    ncnn::cast_bfloat16_to_float32(raw_out, out, opt);
+                    ncnn::cast_bfloat16_to_float32(raw_out, out, cast_opt);
                 else
                     out = raw_out.clone();
             }

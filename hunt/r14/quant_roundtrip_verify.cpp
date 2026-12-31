@@ -91,7 +91,9 @@ int main(int argc, char** argv)
     {
         FILE* fp = fopen(out_dump, "wb");
         if (!fp) return 1;
-        fwrite(out.data, sizeof(float), out.total(), fp);
+        for (int q = 0; q < out.c; q++)
+            for (int y = 0; y < out.h; y++)
+                fwrite(out.channel(q).row(y), sizeof(float), out.w, fp);
         fclose(fp);
     }
 
