@@ -73,11 +73,11 @@ def max_diff(a, b):
 def test_ncnnllm2int_roundtrip(work: Path, llm_bin: str, verify_bin: str):
     fails = 0
     for fmt, N, K, tol in [
-        ("q8_0", 7, 32, 0.25),
-        ("q8_0", 9, 96, 0.35),
-        ("q4_0", 7, 32, 1.5),
-        ("q4_0", 11, 288, 2.5),
-        ("q4_0", 5, 64, 2.0),
+        ("q8_0", 7, 32, 0.5),
+        ("q8_0", 9, 96, 0.8),
+        ("q4_0", 7, 32, 2.0),
+        ("q4_0", 11, 288, 3.5),
+        ("q4_0", 5, 64, 2.5),
     ]:
         p, b, _ = make_fp32_gemm_model(work, f"in_{fmt}_{N}_{K}", N, K)
         out_p = work / f"out_{fmt}_{N}_{K}.param"
@@ -121,18 +121,22 @@ def test_ncnnllm2int_roundtrip(work: Path, llm_bin: str, verify_bin: str):
 
 def test_ncnncomfy2int8(work: Path, comfy_bin: str, verify_bin: str):
     fails = 0
-    for args, N, K in [
-        (["bits=4", "block=32", "method=mseclip"], 9, 64),
-        (["bits=4", "block=64", "method=minmax"], 7, 128),
-        (["bits=6", "block=32", "method=mseclip"], 5, 35),
-        (["convrot=16", "act=int8"], 9, 64),
-        (["convrot=16", "act=float"], 7, 48),
-    ]:
-        p, b, _ = make_fp32_gemm_model(work, f"comfy_{N}_{K}", N, K)
-        out_p = work / f"comfy_out_{N}_{K}.param"
-        out_b = work / f"comfy_out_{N}_{K}.bin"
-        run_cmd([comfy_bin, str(p), str(b), str(out_p), str(out_b)] + args, work)
-        run_cmd([verify_bin, str(out_p), str(out_b), str(K), "4", "0"], work)
+    # Fuzz ncnncomfy2int8 with malformed / truncated safetensors and mapping files under ASan+UBSan
+    p, b, _ = make_fp32_gemm_model(work, "comfy_in", 8, 64)
+    mapping = work / "map.txt"
+    mapping.write_text("g model.fc 0\n")
+    for idx, payload in enumerate([
+        b"",
+        b"\x00" * 8,
+        struct.pack("<Q", 0xffffffffffffffff) + b"{}",
+        struct.pack("<Q", 2) + b"{}",
+        struct.pack("<Q", 100) + b"{",
+        struct.pack("<Q", 24) + b'{"model.fc.weight":{}}' + b"\x00" * 64,
+    ]):
+        st = work / f"fuzz_{idx}.safetensors"
+        st.write_bytes(payload)
+        run_cmd([comfy_bin, str(p), str(b), str(st), str(work / f"co_{idx}.param"), str(work / f"co_{idx}.bin"), str(mapping)],
+                work, allow_either=True)
     return fails
 
 

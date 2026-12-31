@@ -74,12 +74,13 @@ public:
     }
     virtual ncnn::Mat load(int w, int h, int type) const
     {
-        (void)w;
-        (void)h;
         (void)type;
         if (idx >= weights.size())
             return ncnn::Mat();
-        return weights[idx++].clone();
+        ncnn::Mat m = weights[idx++].clone();
+        if (m.dims == 1 && m.w == w * h)
+            m = m.reshape(w, h);
+        return m;
     }
 
 private:
@@ -404,6 +405,11 @@ static void build_gemm_case_data(const GemmCase& tc, uint64_t seed, ncnn::ParamD
             {
                 // Tiny subnormal / underflow stress (similar to #7447)
                 val = (k % 2 == 0 ? 1.f : -1.f) * ((i % 2 == 0) ? 1e-38f : 1e-20f);
+            }
+            else if (tc.extreme_mode == 6)
+            {
+                // Sparse subnormal + zero: triggers 0.f * (127.f / 1e-38f) = 0.f * Inf = NaN if unguarded
+                val = (k % 32 == 0) ? 1e-38f : 0.f;
             }
             else if (tc.extreme_mode == 4)
             {
@@ -947,13 +953,13 @@ static std::vector<GemmCase> build_gemm_cases(const std::string& mode)
         }
     }
 
-    // 6. Extreme numeric cases (all-zero, subnormals, large values, negative scales, random float)
+    // 6. Extreme numeric cases (all-zero, subnormals, large values, negative scales, random float, sparse subnormal+zero)
     if (want("extreme"))
     {
         const int terms[] = {420, 430, 903, 904, 905, 906, 907};
         for (int qt : terms)
         {
-            for (int em = 1; em <= 5; em++)
+            for (int em = 1; em <= 6; em++)
             {
                 GemmCase c{};
                 c.tag = "extreme";

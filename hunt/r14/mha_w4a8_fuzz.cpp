@@ -382,12 +382,22 @@ static int test_mha_case(const MhaCase& tc, uint64_t seed, bool run_gpu, int gpu
             bool shape_ok = (outs[t].dims == ref[t].dims && outs[t].w == ref[t].w && outs[t].h == ref[t].h && outs[t].c == ref[t].c);
             if (shape_ok)
             {
-                for (size_t i = 0; i < ref[t].total(); i++)
+                for (int q = 0; q < ref[t].c; q++)
                 {
-                    float ov = ((const float*)outs[t])[i];
-                    float rv = ((const float*)ref[t])[i];
-                    if (!isfinite(ov)) { nonfinite++; continue; }
-                    max_abs = std::max(max_abs, fabs((double)ov - (double)rv));
+                    const ncnn::Mat och = outs[t].channel(q);
+                    const ncnn::Mat rch = ref[t].channel(q);
+                    for (int y = 0; y < rch.h; y++)
+                    {
+                        const float* op = och.row(y);
+                        const float* rp = rch.row(y);
+                        for (int x = 0; x < rch.w; x++)
+                        {
+                            float ov = op[x];
+                            float rv = rp[x];
+                            if (!isfinite(ov)) { nonfinite++; continue; }
+                            max_abs = std::max(max_abs, fabs((double)ov - (double)rv));
+                        }
+                    }
                 }
             }
             double tol = c.fp16 ? 0.05 : 0.02;
@@ -418,15 +428,16 @@ static int test_e2e_llm_and_tsan(int num_worker_threads, bool verbose)
     // Build param text for a tiny decoder block with Q4_K Embed, RMSNorm, Q4_K Gemm, Q6_K Gemm, ConvRot Gemm, SDPA with kvcache
     std::string param =
         "7767517\n"
-        "12 15\n"
+        "13 17\n"
         "Input            in_tok   0 1 tok\n"
         "Input            in_pk    0 1 pk\n"
         "Input            in_pv    0 1 pv\n"
         "Embed            emb      1 1 tok h0 0=64 1=16 2=0 3=1024 18=904\n"
-        "RMSNorm          norm     1 1 h0 h1 0=1 1=0.00001 2=1 3=1 -23304=1,64\n"
-        "Gemm             qproj    1 1 h1 q0 3=1 5=1 6=1 8=64 9=64 10=-1 18=904\n"
-        "Gemm             kproj    1 1 h1 k0 3=1 5=1 6=1 8=64 9=64 10=-1 18=905\n"
-        "Gemm             vproj    1 1 h1 v0 3=1 5=1 6=1 8=64 9=64 10=-1 18=906 23=16 24=16 25=0\n"
+        "RMSNorm          norm     1 1 h0 h1 0=64 1=0.00001 2=0\n"
+        "Split            sp       1 3 h1 h1_q h1_k h1_v\n"
+        "Gemm             qproj    1 1 h1_q q0 3=1 5=1 6=1 8=64 9=64 10=-1 18=904\n"
+        "Gemm             kproj    1 1 h1_k k0 3=1 5=1 6=1 8=64 9=64 10=-1 18=905\n"
+        "Gemm             vproj    1 1 h1_v v0 3=1 5=1 6=1 8=64 9=64 10=-1 18=906 23=16 24=16 25=0\n"
         "Reshape          rq       1 1 q0 q1 0=16 1=-1 2=4\n"
         "Reshape          rk       1 1 k0 k1 0=16 1=-1 2=4\n"
         "Reshape          rv       1 1 v0 v1 0=16 1=-1 2=4\n"
@@ -453,11 +464,7 @@ static int test_e2e_llm_and_tsan(int num_worker_threads, bool verbose)
         std::vector<unsigned char> r((size_t)(dim / 16) * vocab, 17);
         push_bytes(r.data(), r.size());
     }
-    // 2. RMSNorm gamma (dim floats)
-    {
-        std::vector<float> g(dim, 1.f);
-        push_f32(g);
-    }
+    // 2. RMSNorm (affine=0, no weight)
     // 3. qproj Gemm 904: B_data (dim/2 * dim bytes), descales (2 * dim floats), rel_scales (dim/16 * dim bytes)
     {
         std::vector<unsigned char> w((size_t)(dim / 2) * dim);
@@ -539,14 +546,14 @@ static int test_e2e_llm_and_tsan(int num_worker_threads, bool verbose)
         fprintf(stderr, "FAIL e2e reference decode\n");
         return 1;
     }
-    for (size_t i = 0; i < ref_final.total(); i++)
-    {
-        if (!isfinite(((const float*)ref_final)[i]))
-        {
-            fprintf(stderr, "FAIL e2e nonfinite output\n");
-            return 1;
-        }
-    }
+    for (int q = 0; q < ref_final.c; q++)
+        for (int y = 0; y < ref_final.h; y++)
+            for (int x = 0; x < ref_final.w; x++)
+                if (!isfinite(ref_final.channel(q).row(y)[x]))
+                {
+                    fprintf(stderr, "FAIL e2e nonfinite output\n");
+                    return 1;
+                }
 
     // Concurrent multi-thread stress (8 threads sharing same Net)
     std::atomic<int> err_count(0);
