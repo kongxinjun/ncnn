@@ -523,10 +523,8 @@ static int test_e2e_llm_and_tsan(int num_worker_threads, bool verbose)
 
     // Run single-threaded reference 4-step autoregressive decode
     auto run_decode_steps = [&](ncnn::Mat& final_out) -> int {
-        ncnn::Mat pk(head_dim, 1, heads);
-        ncnn::Mat pv(head_dim, 1, heads);
-        pk.fill(0.1f);
-        pv.fill(0.1f);
+        ncnn::Mat pk;
+        ncnn::Mat pv;
         for (int step = 0; step < 4; step++)
         {
             int seq = (step == 0) ? 5 : 1;
@@ -538,8 +536,20 @@ static int test_e2e_llm_and_tsan(int num_worker_threads, bool verbose)
             ex.input("pk", pk);
             ex.input("pv", pv);
             ncnn::Mat out, ok, ov;
-            if (ex.extract("out", out) != 0 || ex.extract("ok", ok) != 0 || ex.extract("ov", ov) != 0)
+            int r_out = ex.extract("out", out);
+            int r_ok = ex.extract("ok", ok);
+            int r_ov = ex.extract("ov", ov);
+            if (r_out != 0 || r_ok != 0 || r_ov != 0)
+            {
+                if (verbose)
+                {
+                    ncnn::Mat t0, t1, t2, t3;
+                    fprintf(stderr, "e2e step=%d extract failed: out=%d ok=%d ov=%d (h0=%d h1=%d q0=%d q1=%d)\n",
+                            step, r_out, r_ok, r_ov,
+                            ex.extract("h0", t0), ex.extract("h1", t1), ex.extract("q0", t2), ex.extract("q1", t3));
+                }
                 return -1;
+            }
             pk = ok;
             pv = ov;
             final_out = out;
